@@ -12,6 +12,46 @@ The version is in three places, kept the same: here, `VIGIL_VERSION` in `bin/vig
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-25
+
+### Added
+
+- `M-x vigil` has a view of the session's subagents, `u`: each on a line, with the prompt
+  it was launched under, how long it was at work, its kind, its calls, the files it wrote
+  and what it was asked. The one at point is its own thread, beside the list or under
+  its line: a timeline of its calls, what it was asked in full, each call, the files it
+  wrote, and what it reported.
+- `M-x vigil-agents`, and `O` in a session's buffer: every session that has reported in
+  the last day on a line, those at work first. For each, how it stands (at work, quiet,
+  done), its repository, the prompt it is on and for how long, the subagents it has at
+  work, what changed since the prompt, the prompt, and the call going now or the first
+  line of what it answered. `RET` opens the session, `l` its changes, `u` its
+  subagents, `o` its agent's buffer. It reads itself again while it is on screen.
+- The list of commands says which kind of subagent ran a command, under "By".
+- `vigil-survey-subagents` gives what a subagent reported, whole, and the call that
+  launched it; a step has the file an edit or a read was of, and what a subagent was
+  asked, whole.
+
+### Changed
+
+- In a timeline, the call that launched a subagent is drawn for as long as the subagent
+  was at work, not for the instant it took to launch one that is not waited for.
+
+### Fixed
+
+- What a subagent hands back was taken for a prompt of the user's: it began a turn of
+  its own, split the turn it belonged to, and was listed among the prompts. The turn now
+  goes on through it, in `M-x vigil`, the graph and an agent's buffer; and what changed
+  after a prompt is counted to the next prompt, not to what was handed back.
+- What a subagent that is not waited for reported was not kept: it is read from the call
+  it hands it back with.
+- A file a subagent wrote while a command of its agent's ran was put down to the
+  command, and a look was listed as a write. A file another call edited meanwhile is
+  that call's.
+- The agent's summary of a conversation grown long was listed as a subagent.
+- A call that hands a report back, or asks the user a question, had no words: it says
+  the report's first line, or the question.
+
 ## [0.8.0] - 2026-11-25
 
 Nothing here changes what is shown. Load the files again, or restart Emacs: what was
@@ -242,7 +282,8 @@ Everything before versions were kept, from 2026-11-15 on.
 - `vigil setup`, which puts everything in place with one command, and `vigil doctor`,
   which says what is in place.
 
-[Unreleased]: https://github.com/dangom/vigil/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/dangom/vigil/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/dangom/vigil/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/dangom/vigil/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/dangom/vigil/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/dangom/vigil/compare/v0.5.3...v0.6.0

@@ -57,6 +57,14 @@ Null and false are nil.  Signals what `json-parse-buffer' does."
 
 ;;;; A call that failed
 
+(defun vigil-base-handed-back (prompt)
+  "The id of the subagent whose report PROMPT is, or nil if it is a prompt.
+What a subagent that was not waited for found is given to its agent as a
+prompt is: one nobody typed."
+  (and (stringp prompt)
+       (string-match "\\`[ \t\n]*<agent-message from=\"\\([^\"]+\\)\">" prompt)
+       (match-string 1 prompt)))
+
 (defun vigil-base-settled (report)
   "REPORT, with a call that failed said the way one that ended is.
 Claude Code reports a call that failed as an event of its own,

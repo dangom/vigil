@@ -50,17 +50,21 @@
   name
   (text nil :documentation "A prompt's or a reply's text; a call's summary.")
   (command nil :documentation "For a shell command: the command itself, whole.")
+  (file nil :documentation "For an edit or a read of a file: the file's name, whole.")
   (result nil :documentation "For a shell command: the end of what it printed.")
   (status nil :documentation "A call's: `running', `done' or `failed'.")
   (agent nil :documentation "The id of the subagent it happened in, if any.")
   (asked nil :documentation "For a call launching a subagent: what was asked.")
+  (prompt nil :documentation "For such a call: what was asked, whole.")
   (type nil :documentation "For a call launching a subagent: of what type.")
   (launched nil :documentation "For such a call: the subagent's id, once told.")
   (background nil :documentation "For such a call: whether it did not wait."))
 
 (cl-defstruct (vigil-survey--subagent (:constructor vigil-survey--subagent-make)
                                       (:copier nil))
-  id type start end result
+  id type start end
+  (result nil :documentation "What it reported, whole.")
+  (started nil :documentation "Whether it said it began.")
   (count 0 :documentation "How many calls it has made.")
   (last nil :documentation "The last call it made.")
   (launch nil :documentation "The call that launched it, once told."))
@@ -138,7 +142,23 @@
         (vigil-survey--line (alist-get 'url input) 120)
         (vigil-survey--line (alist-get 'query input) 120)
         (vigil-survey--line (alist-get 'subject input) 120)
-        (vigil-survey--line (alist-get 'prompt input) 120))))
+        (vigil-survey--line (alist-get 'prompt input) 120)
+        ;; What a subagent hands back, and what is asked of the user.
+        (vigil-survey--line (alist-get 'message input) 120)
+        (let ((first (car (append (alist-get 'questions input) nil))))
+          (and (consp first)
+               (vigil-survey--line (alist-get 'question first) 120))))))
+
+(defun vigil-survey--said (content)
+  "The text of CONTENT, what a call gave back as a list of parts; or nil."
+  (when-let* ((parts (and (or (consp content) (vectorp content))
+                          (delq nil
+                                (mapcar (lambda (part)
+                                          (and (consp part)
+                                               (vigil-survey--string
+                                                (ignore-errors (alist-get 'text part)))))
+                                        (append content nil))))))
+    (string-join parts "\n")))
 
 (defun vigil-survey--failed-p (response)
   "Whether RESPONSE, what a call gave back, says that it failed."
@@ -259,13 +279,21 @@ NAME, the report's file, names a call whose report gives it no id."
                                             (vigil-survey-step-text step))
           (vigil-survey-step-command step)
           (or (and (consp input) (vigil-survey--string (alist-get 'command input)))
-              (vigil-survey-step-command step)))
+              (vigil-survey-step-command step))
+          (vigil-survey-step-file step)
+          (or (and (consp input)
+                   (or (vigil-survey--string (alist-get 'file_path input))
+                       (vigil-survey--string (alist-get 'notebook_path input))))
+              (vigil-survey-step-file step)))
     (when (eq (vigil-survey-step-kind step) 'subagent)
       (when (consp input)
         (setf (vigil-survey-step-asked step)
               (or (vigil-survey--line (alist-get 'description input) 120)
                   (vigil-survey--line (alist-get 'prompt input) 120)
                   (vigil-survey-step-asked step))
+              (vigil-survey-step-prompt step)
+              (or (vigil-survey--string (alist-get 'prompt input))
+                  (vigil-survey-step-prompt step))
               (vigil-survey-step-type step)
               (or (vigil-survey--string (alist-get 'subagent_type input))
                   (vigil-survey-step-type step)))))
@@ -275,7 +303,12 @@ NAME, the report's file, names a call whose report gives it no id."
               (or (vigil-survey--subagent-type subagent)
                   (vigil-survey--string (alist-get 'agent_type report)))
               (vigil-survey--subagent-last subagent) step)
-        (when new (cl-incf (vigil-survey--subagent-count subagent)))))
+        (when new (cl-incf (vigil-survey--subagent-count subagent)))
+        ;; One that is not waited for says what it found with a call.
+        (when-let* (((equal tool "SubagentHandback"))
+                    ((consp input))
+                    (message (vigil-survey--string (alist-get 'message input))))
+          (setf (vigil-survey--subagent-result subagent) message))))
     (when (and (not agent) (consp input))
       (cond ((equal tool "TodoWrite") (vigil-survey--take-todos state input))
             ((member tool '("TaskCreate" "TaskUpdate"))
@@ -305,7 +338,11 @@ NAME, the report's file, names a call whose report gives it no id."
             (setf (vigil-survey--subagent-launch subagent) step
                   (vigil-survey--subagent-type subagent)
                   (or (vigil-survey--subagent-type subagent)
-                      (vigil-survey-step-type step)))))))))
+                      (vigil-survey-step-type step))
+                  ;; One that is waited for: its answer is the call's.
+                  (vigil-survey--subagent-result subagent)
+                  (or (vigil-survey--subagent-result subagent)
+                      (vigil-survey--said (alist-get 'content response))))))))))
 
 (defun vigil-survey--take (state report time name)
   "Read REPORT, written at TIME to the file NAME, into STATE."
@@ -324,7 +361,9 @@ NAME, the report's file, names a call whose report gives it no id."
         (vigil-survey--step state :id name :time time :kind 'session
                             :text (vigil-survey--string (alist-get 'source report)))))
      ((equal event "UserPromptSubmit")
-      (unless agent
+      ;; What a subagent hands back comes as a prompt, and is not one: the
+      ;; turn it was launched in goes on.
+      (unless (or agent (vigil-base-handed-back (alist-get 'prompt report)))
         (vigil-survey--step state :id name :time time :kind 'prompt
                             :text (vigil-survey--string (alist-get 'prompt report)))))
      ((equal event "Stop")
@@ -339,11 +378,13 @@ NAME, the report's file, names a call whose report gives it no id."
                 (or (vigil-survey--string (alist-get 'agent_type report))
                     (vigil-survey--subagent-type subagent)))
           (if (equal event "SubagentStart")
-              (setf (vigil-survey--subagent-start subagent)
+              (setf (vigil-survey--subagent-started subagent) t
+                    (vigil-survey--subagent-start subagent)
                     (min time (or (vigil-survey--subagent-start subagent) time)))
             (setf (vigil-survey--subagent-end subagent) time
                   (vigil-survey--subagent-result subagent)
-                  (vigil-survey--string (alist-get 'last_assistant_message report)))))))
+                  (or (vigil-survey--string (alist-get 'last_assistant_message report))
+                      (vigil-survey--subagent-result subagent)))))))
      ((member event '("PreToolUse" "PostToolUse"))
       (vigil-survey--take-call state report event time name)))))
 
@@ -453,6 +494,12 @@ An alist of subagent ids and steps."
 :calls        how many calls it has made
 :doing        what its last call is about, while it runs
 :result       the first line of what it reported, once done
+:report       what it reported, whole
+:launch       the call that launched it, a `vigil-survey-step', if known
+
+What never said it began, was launched by no call and made none is left
+out: the agent's own summary of a conversation grown long ends as a
+subagent does, and is not one.
 
 A subagent its agent waited for, and then went on without -- a prompt or a
 reply came after it began, and it never said it was done -- is taken for
@@ -460,7 +507,7 @@ interrupted rather than left running for good."
   (when-let* ((state (vigil-survey--state session)))
     (ignore-errors
       (let ((guesses (vigil-survey--guess-launches state)))
-        (mapcar
+        (delq nil (mapcar
          (lambda (id)
            (let* ((subagent (gethash id (vigil-survey--state-subagents state)))
                   (told (vigil-survey--subagent-launch subagent))
@@ -479,7 +526,9 @@ interrupted rather than left running for good."
                                  'interrupted)
                                 (t 'running)))
                   (last (vigil-survey--subagent-last subagent)))
-             (list :id id
+             (when (or launch (vigil-survey--subagent-started subagent)
+                       (> (vigil-survey--subagent-count subagent) 0))
+              (list :id id
                    :type (or (vigil-survey--subagent-type subagent)
                              (and launch (vigil-survey-step-type launch)))
                    :asked (and launch (vigil-survey-step-asked launch))
@@ -494,8 +543,10 @@ interrupted rather than left running for good."
                                                 (vigil-survey-step-text last)))
                                 " "))
                    :result (vigil-survey--line
-                            (vigil-survey--subagent-result subagent) 160))))
-         (reverse (vigil-survey--state-order state)))))))
+                            (vigil-survey--subagent-result subagent) 160)
+                   :report (vigil-survey--subagent-result subagent)
+                   :launch launch))))
+         (reverse (vigil-survey--state-order state))))))))
 
 (defun vigil-survey-turns (session &optional count)
   "SESSION's last COUNT turns, default all, oldest first.

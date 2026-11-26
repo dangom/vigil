@@ -317,6 +317,130 @@ prompt's."
         (should (equal (funcall files (cadr (plist-get built :prompts))) '("second.txt")))
         (should (= (length (plist-get built :changes)) 2))))))
 
+(ert-deftest vigil-status-follows-a-subagent ()
+  "A subagent's thread: what it was asked, did, wrote and reported.  What it
+hands back comes as a prompt and begins no turn; and a file it edits while
+a command of its agent's runs is its own, not the command's."
+  (vigil-status-tests--with-session
+    (let ((sub '((agent_id . "sub1") (agent_type . "Explore"))))
+      (funcall write 60 '((hook_event_name . "UserPromptSubmit") (prompt . "Look into it")))
+      (funcall write 1 (vigil-status-tests--call
+                        "PreToolUse" "Agent" "a1"
+                        '((description . "Look into the docs") (subagent_type . "Explore")
+                          (prompt . "Read the docs.\nSay what is missing."))))
+      (funcall write 0 (vigil-status-tests--call
+                        "PostToolUse" "Agent" "a1"
+                        '((description . "Look into the docs") (subagent_type . "Explore")
+                          (prompt . "Read the docs.\nSay what is missing."))
+                        '(tool_response . ((status . "async_launched") (agentId . "sub1")))))
+      (funcall write 0 `((hook_event_name . "SubagentStart") ,@sub))
+      ;; The agent looks while its subagent edits.
+      (funcall write 1 (vigil-status-tests--call
+                        "PreToolUse" "Bash" "g1" '((command . "grep -n docs c.txt"))))
+      (funcall write 1 (apply #'vigil-status-tests--call
+                              "PostToolUse" "Edit" "e9" `((file_path . ,(concat root "d.txt")))
+                              '(tool_response . ((ok . t))) sub))
+      (funcall write 1 (vigil-status-tests--call
+                        "PostToolUse" "Bash" "g1" '((command . "grep -n docs c.txt"))
+                        '(tool_response . ((stdout . "")))))
+      (funcall write 1 (apply #'vigil-status-tests--call
+                              "PostToolUse" "SubagentHandback" "h1"
+                              '((message . "Found it.\nIn d.txt.")) sub))
+      (funcall write 0 `((hook_event_name . "SubagentStop") ,@sub))
+      (funcall write 1 '((hook_event_name . "Stop") (last_assistant_message . "Waiting.")))
+      (funcall write 1 '((hook_event_name . "UserPromptSubmit")
+                         (prompt . "<agent-message from=\"sub1\">\nFound it.\n</agent-message>")))
+      (funcall write 2 '((hook_event_name . "Stop") (last_assistant_message . "Done.")))
+      ;; The agent's own summary of a long conversation ends as a subagent does.
+      (funcall write 1 '((hook_event_name . "SubagentStop") (agent_id . "ghost")
+                         (agent_type . "") (last_assistant_message . "<analysis>"))))
+    (let ((vigil-status-tests--detail nil))
+      (vigil-status-tests--in-buffer
+        ;; One turn, from the prompt to the reply after what was handed back.
+        (should (= (length vigil-status--turns) 3))
+        (let ((turn (car (last vigil-status--turns))))
+          (should (equal (vigil-survey-step-text (plist-get turn :prompt)) "Look into it"))
+          (should (equal (vigil-survey-step-text (plist-get turn :reply)) "Done.")))
+        (should (= (length vigil-status--subagents) 1))
+        (let ((subagent (car vigil-status--subagents)))
+          (should (equal (plist-get subagent :type) "Explore"))
+          (should (eq (plist-get subagent :status) 'done))
+          (should (= (plist-get subagent :turn) 3))
+          (should (= (length (plist-get subagent :calls)) 2))
+          (should (equal (plist-get subagent :report) "Found it.\nIn d.txt."))
+          (should (equal (vigil-status--subagent-files subagent) '("d.txt")))
+          ;; The call that launched it lasted as long as it did.
+          (should (>= (vigil-status--lasted (plist-get subagent :launch)) 3)))
+        ;; A snapshot says the files differed after the look: the subagent's doing.
+        (let ((look (cl-find "g1" (plist-get (car (last vigil-status--turns)) :calls)
+                             :key #'vigil-survey-step-id :test #'equal))
+              (alone (cl-find "c1" (plist-get (car vigil-status--turns) :calls)
+                              :key #'vigil-survey-step-id :test #'equal)))
+          (puthash "g1" '(:commit "x") vigil-status--wrote)
+          (puthash "c1" '(:commit "x") vigil-status--wrote)
+          (should-not (vigil-status--wrote-p look))
+          (should (vigil-status--wrote-p alone)))
+        (vigil-status-show-subagents)
+        (let ((text (buffer-string)))
+          (should (string-match-p "^Subagents +1, 0 running" text))
+          (should (string-match-p "Explore.*Look into the docs" text))
+          (should (string-match-p "Say what is missing\\." text))
+          (should (string-match-p "In d\\.txt\\." text)))
+        (goto-char (text-property-any (point-min) (point-max) 'vigil-status-heading t))
+        (should (equal (vigil-status--thing) '(subagent . "sub1")))
+        (with-current-buffer (vigil-status--detail-draw (vigil-status--thing))
+          (should (string-match-p "Reported" (buffer-string)))
+          (should (string-match-p "Found it\\." (buffer-string))))
+        ;; In the list of commands, a subagent's are marked as its own.
+        (vigil-status-show-status)
+        (should (string-match-p "^Subagents +1, 0 running" (buffer-string)))))))
+
+(ert-deftest vigil-agents-lists-every-session-and-how-it-stands ()
+  "Every session on a line: those at work first, and what each is doing."
+  (require 'vigil-agents)
+  (vigil-status-tests--with-session
+    ;; One that answered, and one prompted long ago with nothing going.
+    (vigil-status-tests--write "other.1" 1 '((hook_event_name . "UserPromptSubmit")
+                                             (prompt . "Tidy the notes")))
+    (vigil-status-tests--write "other.1" 1 '((hook_event_name . "Stop")
+                                             (last_assistant_message . "Tidied.\nAll of them.")))
+    (let ((vigil-status-tests--time (- (float-time) 4000)))
+      (set-file-times
+       (file-name-directory
+        (vigil-status-tests--write "gone.1" 0 '((hook_event_name . "UserPromptSubmit")
+                                                (prompt . "Wait for me"))))
+       (seconds-to-time (- (float-time) 4000))))
+    (clrhash vigil-agents--known)
+    (let* ((vigil-agents-quiet 600)
+           (summaries (vigil-agents-list))
+           (states (mapcar (lambda (summary)
+                             (cons (plist-get summary :session)
+                                   (vigil-agents--state summary)))
+                           summaries)))
+      (should (equal states '(("proj.1" . working) ("gone.1" . quiet) ("other.1" . done))))
+      (let ((working (car summaries)))
+        (should (equal (plist-get working :prompt) "Now the docs"))
+        (should (= (plist-get working :turn) 2))
+        (should (= (length (plist-get working :going)) 1)))
+      (should (equal (plist-get (car (last summaries)) :reply) "Tidied.\nAll of them."))
+      ;; Not heard of for longer than is listed: left out, unless asked for.
+      (let ((vigil-agents-recent 0.5))
+        (should-not (assoc "gone.1" (mapcar (lambda (summary)
+                                              (list (plist-get summary :session)))
+                                            (vigil-agents-list))))
+        (should (= (length (vigil-agents-list t)) 3))))
+    (cl-letf (((symbol-function 'vigil-ui-width) (lambda (&rest _) 160)))
+      (let ((buffer (save-window-excursion (vigil-agents) (current-buffer))))
+        (unwind-protect
+            (with-current-buffer buffer
+              (let ((text (buffer-string)))
+                (should (string-match-p "▶ at work +proj\\.1 .*Now the docs.*\\./serve" text))
+                (should (string-match-p "◌ quiet +gone\\.1" text))
+                (should (string-match-p "● done +other\\.1 .*Tidy the notes +Tidied\\." text)))
+              (goto-char (vigil-agents--line-of "other.1"))
+              (should (equal (vigil-agents--session) "other.1")))
+          (kill-buffer buffer))))))
+
 (ert-deftest vigil-status-draws-a-turn-as-a-timeline ()
   "A turn's timeline: what its agent was doing in each share of it."
   (vigil-status-tests--with-session

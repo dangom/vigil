@@ -8,7 +8,7 @@
 ;; `M-x vigil': one buffer for a session, and one key to each way of
 ;; looking at it, as `magit-status' is for a repository.
 ;;
-;; The buffer has five views of the session, and a key for each:
+;; The buffer has these views of the session, and a key for each:
 ;;
 ;;   s  Status     what it is, how much it has done, what it built, its
 ;;                 last prompts and the commits made since it began
@@ -16,6 +16,9 @@
 ;;                 calls, one a line, and the reply
 ;;   a  Answers    the replies alone, to read and to copy
 ;;   c  Commands   every command it ran, when, and for how long
+;;   u  Subagents  each subagent, and what it was asked, did, wrote and
+;;                 reported
+;;   l  Changes    the files changing now, and what is changing in each
 ;;   b  Build      its prompts and the repository's commits in the order
 ;;                 they happened, each commit with what it added to the
 ;;                 changelog
@@ -239,6 +242,11 @@ written."
   (interactive)
   (vigil-status--show 'commands))
 
+(defun vigil-status-show-subagents ()
+  "Show the session's subagents: what each was asked, did, and reported."
+  (interactive)
+  (vigil-status--show 'subagents))
+
 (defun vigil-status-show-changes ()
   "Show the files changing now, and what is changing in each."
   (interactive)
@@ -314,10 +322,15 @@ written."
   "Open what is at point: a call, a commit, or a prompt and what it led to."
   (interactive)
   (let ((commit (get-text-property (point) 'vigil-status-commit))
-        (turn (get-text-property (point) 'vigil-status-turn)))
+        (turn (get-text-property (point) 'vigil-status-turn))
+        (subagent (get-text-property (point) 'vigil-status-subagent)))
     (cond
      ((get-text-property (point) 'vigil-status-call)
       (vigil-status--call #'vigil-embark-inspect))
+     ;; A subagent's line is what it did: under it, or beside.
+     ((and subagent (vigil-ui-fold-here)) (vigil-ui-fold-toggle))
+     ((and subagent vigil-status--detail (derived-mode-p 'vigil-status-mode))
+      (vigil-status--detail-select))
      (commit (vigil-codebase--show-commit vigil-status--root commit))
      ;; A line of a diff is its file at that line; a file's own line is its
      ;; diff, here or in the view that has it.
@@ -487,6 +500,8 @@ written."
   (interactive)
   (vigil (vigil-status--read-session t)))
 
+(autoload 'vigil-agents "vigil-agents" "List every agent, and what each is doing." t)
+
 ;;;; The menu, the keys and the mode
 
 ;;;###autoload (autoload 'vigil-menu "vigil-status" nil t)
@@ -497,6 +512,7 @@ written."
     ("P" "Prompts, and what each led to" vigil-status-show-prompts)
     ("a" "Answers alone" vigil-status-show-answers)
     ("c" "Commands, and how long" vigil-status-show-commands)
+    ("u" "Subagents, and what each did" vigil-status-show-subagents)
     ("l" "Changes: what is changing now" vigil-status-show-changes)
     ("b" "Build: prompts and commits" vigil-status-show-build)
     ("v" "Beside the list, or under its lines" vigil-status-toggle-detail)]
@@ -511,7 +527,8 @@ written."
     ("R" "Running commands" vigil-status-running)
     ("C" "Where the repository is changing" vigil-status-codebase)
     ("A" "Archive" vigil-status-archive)
-    ("S" "Another session" vigil-status-switch)]])
+    ("S" "Another session" vigil-status-switch)
+    ("O" "Every agent, and what each is doing" vigil-agents)]])
 
 (defvar vigil-status-mode-map (make-sparse-keymap)
   "Keys of a session's buffer.")
@@ -523,6 +540,7 @@ written."
 (define-key vigil-status-mode-map (kbd "P") #'vigil-status-show-prompts)
 (define-key vigil-status-mode-map (kbd "a") #'vigil-status-show-answers)
 (define-key vigil-status-mode-map (kbd "c") #'vigil-status-show-commands)
+(define-key vigil-status-mode-map (kbd "u") #'vigil-status-show-subagents)
 (define-key vigil-status-mode-map (kbd "l") #'vigil-status-show-changes)
 (define-key vigil-status-mode-map (kbd "b") #'vigil-status-show-build)
 
@@ -558,13 +576,15 @@ written."
 (define-key vigil-status-mode-map (kbd "C") #'vigil-status-codebase)
 (define-key vigil-status-mode-map (kbd "A") #'vigil-status-archive)
 (define-key vigil-status-mode-map (kbd "S") #'vigil-status-switch)
+(define-key vigil-status-mode-map (kbd "O") #'vigil-agents)
 (define-key vigil-status-mode-map (kbd "?") #'vigil-menu)
 (define-key vigil-status-mode-map (kbd "h") #'vigil-menu)
 
 (define-derived-mode vigil-status-mode special-mode "Vigil"
   "A session, and every way of looking at it.
-\\<vigil-status-mode-map>Five views: \\[vigil-status-show-status] its status, \\[vigil-status-show-prompts] its prompts and what each led to,
-\\[vigil-status-show-answers] its replies alone, \\[vigil-status-show-commands] its commands and how long they took, \\[vigil-status-show-build] its
+\\<vigil-status-mode-map>Its views: \\[vigil-status-show-status] its status, \\[vigil-status-show-prompts] its prompts and what each led to,
+\\[vigil-status-show-answers] its replies alone, \\[vigil-status-show-commands] its commands and how long they took,
+\\[vigil-status-show-subagents] its subagents and what each did, \\[vigil-status-show-changes] what is changing now, \\[vigil-status-show-build] its
 prompts among the repository's commits.  \\[vigil-menu] shows these and the rest of
 vigil in a menu.
 

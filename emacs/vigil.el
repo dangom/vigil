@@ -1,7 +1,7 @@
 ;;; vigil.el --- An agent's tool calls, to inspect and to review -*- lexical-binding: t; -*-
 
 ;; Author: Daniel Gomez
-;; Version: 0.8.0
+;; Version: 0.9.0
 ;; Package-Requires: ((emacs "29.1") (cooked "1.0"))
 ;; Keywords: tools, processes
 
@@ -92,6 +92,9 @@
   t)
 (autoload 'vigil-menu "vigil-status"
   "Every way of looking at a session, and the rest of vigil."
+  t)
+(autoload 'vigil-agents "vigil-agents"
+  "List every agent that has reported, and what each is doing now."
   t)
 (autoload 'vigil-review "vigil-review"
   "Show what a session built, against what was there when it began."
@@ -326,7 +329,9 @@ NAME tells an unreadable report (REPORT nil) apart from others."
                                        (alist-get 'source report)))))))
      ((equal event "UserPromptSubmit")
       (let ((text (alist-get 'prompt report)))
-        (when (and (stringp text) (null (alist-get 'agent_id report)))
+        (when (and (stringp text) (null (alist-get 'agent_id report))
+                   ;; What a subagent hands back is no prompt of the user's.
+                   (not (vigil-base-handed-back text)))
           (vigil--leave-subagents)
           (setq vigil--prompts
                 (nconc vigil--prompts

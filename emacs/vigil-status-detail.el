@@ -31,7 +31,7 @@
 (defconst vigil-status--shared
   '(vigil-status--session vigil-status--root vigil-status--turns vigil-status--built
     vigil-status--commits vigil-status--live vigil-status--branch vigil-status--known
-    vigil-status--view vigil-status--wrote)
+    vigil-status--view vigil-status--wrote vigil-status--subagents)
   "What a session's buffer knows that the window beside it draws from.")
 
 (defvar-local vigil-status--detail-of nil "The session's buffer this one is beside.")
@@ -40,13 +40,16 @@
 
 (defun vigil-status--thing ()
   "What is at point, to show beside the list: (KIND . WHAT), or nil.
-A commit, a file, a call in the list of commands, or a turn: its answer
-alone in the answers view."
-  (let ((commit (get-text-property (point) 'vigil-status-commit))
+A commit, a file, a call in the list of commands, a subagent, or a turn:
+its answer alone in the answers view."
+  (let ((subagent (get-text-property (point) 'vigil-status-subagent))
+        (commit (get-text-property (point) 'vigil-status-commit))
         (file (get-text-property (point) 'vigil-status-file))
         (call (get-text-property (point) 'vigil-status-call))
         (turn (get-text-property (point) 'vigil-status-turn)))
-    (cond (commit (cons 'commit commit))
+    (cond ((and subagent (eq vigil-status--view 'subagents))
+           (cons 'subagent subagent))
+          (commit (cons 'commit commit))
           (file (cons 'file file))
           ((and call (eq vigil-status--view 'commands)) (cons 'call call))
           (turn (cons (if (eq vigil-status--view 'answers) 'answer 'turn) turn)))))
@@ -149,6 +152,32 @@ alone in the answers view."
         (insert "\n" (propertize "RET opens the call, with what it printed, where its agent is open.\n"
                                  'face 'vigil-ui-dim))))))
 
+(defun vigil-status--detail-subagent (subagent)
+  "Insert SUBAGENT, one of the session's, in full: its own thread."
+  (let* ((width (vigil-ui-width))
+         (cells (max 10 (- width 4)))
+         (took (concat (vigil-status--duration (vigil-status--subagent-took subagent))
+                       (if (eq (plist-get subagent :status) 'running) "…" "")))
+         (state (vigil-status--subagent-state subagent)))
+    (vigil-status--detail-header
+     (propertize (format "Subagent: %s" (or (plist-get subagent :type) "?"))
+                 'face 'vigil-ui-strong)
+     (vigil-status--clock (plist-get subagent :start))
+     took
+     (and (not (string-empty-p state)) state)
+     (and (plist-get subagent :turn) (format "under prompt %d" (plist-get subagent :turn)))
+     (and (plist-get subagent :background) "not waited for"))
+    (when (plist-get subagent :calls)
+      (insert "  " (vigil-status--timeline (vigil-status--subagent-turn subagent) cells
+                                           (plist-get subagent :calls))
+              "\n"
+              (propertize (concat "  0"
+                                  (make-string (max 1 (- cells 1 (string-width took))) ?\s)
+                                  took "\n")
+                          'face 'vigil-ui-dim)
+              (vigil-status--timeline-legend) "\n\n"))
+    (vigil-status--insert-subagent subagent 0)))
+
 (defun vigil-status--detail-file (file)
   "Insert FILE: what is changing in it now, as a diff."
   (let* ((live vigil-status--live)
@@ -214,6 +243,9 @@ alone in the answers view."
       (`(commit . ,hash) (vigil-status--detail-commit hash))
       (`(file . ,file) (vigil-status--detail-file file))
       (`(call . ,id) (vigil-status--detail-call id))
+      (`(subagent . ,id)
+       (when-let* ((subagent (vigil-status--subagent id)))
+         (vigil-status--detail-subagent subagent)))
       (_ (insert (propertize "What is at point in the list is shown here.\n"
                              'face 'vigil-ui-dim))))
     (goto-char (point-min))

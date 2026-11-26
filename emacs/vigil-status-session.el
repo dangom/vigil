@@ -102,6 +102,8 @@ Nil to check none.  The command is given to it as text; nothing is run."
 (defvar-local vigil-status--root nil "The session's repository, or nil if it has none.")
 (defvar-local vigil-status--branch nil "The branch the session's repository is on.")
 (defvar-local vigil-status--turns nil "The session's turns, as last read.")
+(defvar-local vigil-status--subagents nil
+  "The session's subagents, as `vigil-status-subagents' last read them.")
 (defvar-local vigil-status--built nil "What `vigil-status--read-built' last found.")
 (defvar-local vigil-status--commits nil "The commits made since the session began.")
 (defvar-local vigil-status--live nil "What `vigil-status--read-live' last found.")
@@ -201,6 +203,58 @@ Nil where it ended without saying when."
                        (and (vigil-status--running-p step) (float-time)))))
     (- end start)))
 
+;;;; Its subagents
+
+(defun vigil-status-subagents (session turns)
+  "SESSION's subagents, oldest first, each among TURNS, its turns.
+Each as `vigil-survey-subagents' gives it, and with :turn, the index of the
+turn it was launched in, and :calls, the calls it made, in order."
+  (mapcar
+   (lambda (subagent)
+     (let* ((id (plist-get subagent :id))
+            (launch (plist-get subagent :launch))
+            (mine (lambda (call) (equal (vigil-survey-step-agent call) id)))
+            (calls (seq-filter mine (apply #'append
+                                           (mapcar (lambda (turn) (plist-get turn :calls))
+                                                   turns))))
+            (turn (cl-find-if (lambda (turn)
+                                (if launch
+                                    (memq launch (plist-get turn :calls))
+                                  (cl-some mine (plist-get turn :calls))))
+                              turns)))
+       (append (list :turn (plist-get turn :index) :calls calls) subagent)))
+   (vigil-survey-subagents session)))
+
+(defun vigil-status--subagent (id)
+  "The subagent ID of this buffer's session, or nil."
+  (and id (cl-find id vigil-status--subagents
+                   :key (lambda (subagent) (plist-get subagent :id)) :test #'equal)))
+
+(defun vigil-status--subagent-took (subagent)
+  "How long SUBAGENT was at work, in seconds: so far, if it still is."
+  (max 0 (- (or (plist-get subagent :end)
+                (if (eq (plist-get subagent :status) 'running)
+                    (float-time)
+                  ;; Left off: until the last thing heard of it.
+                  (apply #'max (plist-get subagent :start)
+                         (mapcar (lambda (call)
+                                   (or (vigil-survey-step-end call)
+                                       (vigil-survey-step-time call)))
+                                 (plist-get subagent :calls)))))
+            (plist-get subagent :start))))
+
+(defun vigil-status--lasted (call)
+  "How long what CALL began lasted, in seconds; nil where that is not known.
+A call that launched a subagent and did not wait began what lasted as long
+as the subagent did; any other, what lasted as long as it took."
+  (let ((subagent (and (eq (vigil-survey-step-kind call) 'subagent)
+                       (vigil-status--subagent (vigil-survey-step-launched call)))))
+    (if subagent
+        (max (or (vigil-status--took call) 0)
+             (- (+ (plist-get subagent :start) (vigil-status--subagent-took subagent))
+                (vigil-survey-step-time call)))
+      (vigil-status--took call))))
+
 ;;;; What a command was for
 
 (defun vigil-status--remember (key make)
@@ -219,16 +273,69 @@ such table, asked each time."
   (vigil-status--remember (list 'changes a b)
                           (lambda () (vigil-review-changes root a b))))
 
+(defun vigil-status--meanwhile (call)
+  "The calls made while the command CALL ran, by its agent or another.
+An agent and its subagents work at once, in the one repository: what
+differs after a command of one may be another's doing."
+  (vigil-status--remember
+   (list 'meanwhile (vigil-survey-step-id call) (vigil-survey-step-end call))
+   (lambda ()
+     (let* ((began (vigil-survey-step-time call))
+            (from (and began (- began 1)))
+            (to (and began (+ (or (vigil-survey-step-end call) began) 1)))
+            found)
+       (dolist (turn (and began vigil-status--turns))
+         (dolist (other (plist-get turn :calls))
+           (when (and (not (eq other call))
+                      (<= (vigil-survey-step-time other) to)
+                      (>= (or (vigil-survey-step-end other) (vigil-survey-step-time other))
+                          from))
+             (push other found))))
+       (nreverse found)))))
+
 (defun vigil-status--call-changed (call)
   "The names of the files that differed after the command CALL, where known.
-From the snapshot kept after it, against the one kept before."
+From the snapshot kept after it, against the one kept before; less those
+another call edited meanwhile, which are that call's."
   (when-let* ((snapshot (and vigil-status--wrote
                              (gethash (vigil-survey-step-id call) vigil-status--wrote)))
               ((listp snapshot))
               (before (plist-get snapshot :before))
               (root vigil-status--root))
-    (mapcar (lambda (change) (plist-get change :file))
-            (vigil-status--changes root before (plist-get snapshot :commit)))))
+    (let ((edited (delq nil
+                        (mapcar (lambda (other)
+                                  (and (eq (vigil-survey-step-kind other) 'edit)
+                                       (vigil-survey-step-file other)
+                                       (file-relative-name (vigil-survey-step-file other)
+                                                           root)))
+                                (vigil-status--meanwhile call)))))
+      (seq-remove (lambda (file) (member file edited))
+                  (mapcar (lambda (change) (plist-get change :file))
+                          (vigil-status--changes root before
+                                                 (plist-get snapshot :commit)))))))
+
+(defun vigil-status--wrote-p (call)
+  "Whether a snapshot says the files differed after the command CALL, by it.
+Not where every file that differed was edited by another call meanwhile;
+nor where its words say it only looked and another agent was at work: the
+files differed, and it is the other that wrote."
+  (when-let* ((snapshot (and vigil-status--wrote
+                             (gethash (vigil-survey-step-id call) vigil-status--wrote))))
+    (let ((meanwhile (vigil-status--meanwhile call)))
+      (cond ((null meanwhile) t)
+            ((and (listp snapshot) (plist-get snapshot :before) vigil-status--root
+                  (null (vigil-status--call-changed call)))
+             nil)
+            ((cl-some (lambda (other)
+                        (not (equal (vigil-survey-step-agent other)
+                                    (vigil-survey-step-agent call))))
+                      meanwhile)
+             (not (equal '(look)
+                         (mapcar #'car
+                                 (ignore-errors
+                                   (vigil-purpose-tags (vigil-survey-step-command call)
+                                                       nil nil t))))))
+            (t t)))))
 
 (defun vigil-status--tags (call &optional deep)
   "What the command CALL was for: ((TAG . WHY)...), never nil.
@@ -236,13 +343,13 @@ As `vigil-purpose-tags' says, from its words, the files that differed after
 it and the end of what it printed.  With DEEP, a Python program inside it
 is looked into as well: for one command, not for a list."
   (let* ((id (vigil-survey-step-id call))
-         (wrote (and vigil-status--wrote (gethash id vigil-status--wrote) t)))
+         (wrote (vigil-status--wrote-p call)))
     (vigil-status--remember
      (list 'tags id deep wrote (vigil-survey-step-status call))
      (lambda ()
        (let ((tags (or (ignore-errors
                          (vigil-purpose-tags (vigil-survey-step-command call)
-                                             (vigil-status--call-changed call)
+                                             (and wrote (vigil-status--call-changed call))
                                              (vigil-survey-step-result call)
                                              (not deep)))
                        (list (cons 'run "it ran something no rule knows")))))
@@ -302,23 +409,34 @@ As `vigil-review-span' says it; nil where none is kept."
                        :from)))
       (vigil-review-span root from))))
 
-(defun vigil-status--prompt-snapshots (span)
+(defun vigil-status--prompt-snapshots (span &optional turns)
   "The snapshots of SPAN kept when a prompt was given, every one, in order.
 A message sent while the agent is at work is a prompt, and has its own: it
 is kept under the id of the prompt that began the turn, and so is not among
-SPAN's :prompts, which are one a turn."
+SPAN's :prompts, which are one a turn.
+
+With TURNS, the session's, only those kept when one of them began: what a
+subagent hands back comes as a prompt does, has a snapshot as one has, and
+begins no turn."
   (seq-filter (lambda (snapshot)
-                (equal (plist-get snapshot :event) "UserPromptSubmit"))
+                (and (equal (plist-get snapshot :event) "UserPromptSubmit")
+                     (or (null turns)
+                         (cl-some (lambda (turn)
+                                    (< (abs (- (plist-get snapshot :time)
+                                               (plist-get turn :start)))
+                                       5))
+                                  turns))))
               (plist-get span :order)))
 
-(defun vigil-status--read-built (root span)
+(defun vigil-status--read-built (root span &optional turns)
   "What SPAN, a session's snapshots of ROOT, says it built: a plist.
+With TURNS, the session's, a prompt is one that began one of them.
 :changes, the files that differ since its latest beginning; :prompts, for
 each prompt a snapshot was kept of, (TIME ID CHANGES FROM TO): when it was
 given, its turn's id, what changed after it and before the next prompt,
 and the two commits that is the difference of."
   (ignore-errors
-    (let ((prompts (vigil-status--prompt-snapshots span))
+    (let ((prompts (vigil-status--prompt-snapshots span turns))
           (from (plist-get span :from))
           (to (plist-get span :to))
           found)
@@ -390,7 +508,8 @@ counting from 0."
   (when-let* ((span span)
               (to (plist-get span :to))
               (base (or (and (not (eq vigil-status--since 'session))
-                             (car (last (vigil-status--prompt-snapshots span))))
+                             (car (last (vigil-status--prompt-snapshots
+                                         span vigil-status--turns))))
                         (plist-get span :from))))
     (let* ((changes (vigil-status--changes root (plist-get base :commit)
                                            (plist-get to :commit)))
@@ -438,6 +557,7 @@ counting from 0."
       (setq vigil-status--known (make-hash-table :test #'equal)))
     (setq vigil-status--root root
           vigil-status--turns turns
+          vigil-status--subagents (vigil-status-subagents session turns)
           vigil-status--branch (and root
                                     (when-let* ((branch (vigil-git root "rev-parse"
                                                                    "--abbrev-ref" "HEAD")))
@@ -451,7 +571,7 @@ counting from 0."
                                  '("PostToolUse" "PostToolUseFailure")))
                 (puthash (plist-get snapshot :call) snapshot wrote)))
             wrote)
-          vigil-status--built (and span (vigil-status--read-built root span))
+          vigil-status--built (and span (vigil-status--read-built root span turns))
           vigil-status--live (and span (ignore-errors (vigil-status--read-live root span)))
           vigil-status--commits (and root turns
                                      (vigil-status-commits

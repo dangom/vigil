@@ -453,9 +453,14 @@ and the two commits that is the difference of."
 
 (defun vigil-status--built-after (turn)
   "What the snapshots say of TURN's prompt: (TIME ID CHANGES FROM TO), or nil.
-The one kept within a few seconds of when the prompt was given."
-  (cl-find-if (lambda (entry) (< (abs (- (car entry) (plist-get turn :start))) 5))
-              (plist-get vigil-status--built :prompts)))
+The one kept nearest when the prompt was given, within a few seconds of it."
+  (let ((start (plist-get turn :start)) nearest)
+    (dolist (entry (plist-get vigil-status--built :prompts))
+      (let ((apart (abs (- (car entry) start))))
+        (when (and (< apart 5)
+                   (or (null nearest) (< apart (abs (- (car nearest) start)))))
+          (setq nearest entry))))
+    nearest))
 
 ;;;; The commits since it began
 

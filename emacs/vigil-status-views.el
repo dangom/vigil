@@ -29,6 +29,8 @@
 (require 'vigil-command)
 (require 'vigil-status-session)
 
+(declare-function vigil-fork-origin-said "vigil-fork")
+
 ;;;; Said shortly
 
 (defun vigil-status--duration (seconds)
@@ -1060,6 +1062,9 @@ KEY shows it, NAME is what its tab says, and DRAW inserts it.")
                        "in no repository")
                      'face 'vigil-ui-dim)
          (and vigil-status--branch (propertize vigil-status--branch 'face 'vigil-ui-dim))
+         (and (fboundp 'vigil-fork-origin-said)
+              (when-let* ((said (vigil-fork-origin-said vigil-status--session)))
+                (propertize said 'face 'vigil-ui-kind-subagent)))
          (and (not (vigil-status--agent vigil-status--session))
               (propertize "not open in this Emacs" 'face 'vigil-ui-dim)))
         tab-line-format

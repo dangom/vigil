@@ -25,6 +25,11 @@
 ;; `vigil-agents-recent' hours as well.  The list reads itself again while
 ;; it is on show.
 ;;
+;; A fork (vigil-fork.el) says what it was forked from, under its name.  The
+;; run that makes one reports under a name of the fork's own, and the agent
+;; then opened on it may report under another: of two sessions that are one
+;; conversation, the one last heard of is listed.
+;;
 ;; It is read from each session's reports by its name (vigil-survey.el) and
 ;; from the snapshots kept of its repository: no agent need be open here,
 ;; nothing is asked of one, and no snapshot is taken to draw it.
@@ -91,7 +96,9 @@ A plist: :session; :heard; :root, its repository; :state, `working', `done'
 or `new'; :turn, the index of its last turn, and :since, when that began;
 :prompt, its text; :going, the calls still going; :doing, what the last of
 its agent's own is about; :replied, when, and :reply, what; :subagents, how
-many it has at work; :changes, (FILES ADDED REMOVED) since the prompt."
+many it has at work; :changes, (FILES ADDED REMOVED) since the prompt;
+:conversation, the id of the one it last reported of; :origin, what it was
+forked from, in a few words, if it was."
   (let* ((turns (vigil-status-turns session))
          (turn (car (last turns)))
          (steps (car (last (vigil-survey-turns session 1))))
@@ -115,7 +122,9 @@ many it has at work; :changes, (FILES ADDED REMOVED) since the prompt."
           :reply (and reply (vigil-survey-step-text reply))
           :subagents (cl-count 'running (vigil-survey-subagents session)
                                :key (lambda (subagent) (plist-get subagent :status)))
-          :changes (and root turn (vigil-agents--changes session root turn)))))
+          :changes (and root turn (vigil-agents--changes session root turn))
+          :conversation (vigil-fork-conversation session)
+          :origin (vigil-fork-origin-said session t))))
 
 (defun vigil-agents-summary (session)
   "What is known of SESSION now: a plist, as `vigil-agents--read' gives it.
@@ -157,6 +166,18 @@ then the one last heard of first."
                                                     (* 3600 vigil-agents-recent)))))
                                   (vigil-agents-summary session)))
                               (vigil-survey-sessions)))))
+    ;; Of two that are one conversation, the one last heard of.
+    (setq found
+          (seq-remove
+           (lambda (summary)
+             (when-let* ((id (plist-get summary :conversation)))
+               (cl-some (lambda (other)
+                          (and (not (eq other summary))
+                               (equal (plist-get other :conversation) id)
+                               (> (or (plist-get other :heard) 0)
+                                  (or (plist-get summary :heard) 0))))
+                        found)))
+           found))
     (sort found (lambda (a b)
                   (let ((ra (funcall rank a)) (rb (funcall rank b)))
                     (or (< ra rb)
@@ -200,7 +221,11 @@ With less than 110, without its repository, its subagents and what changed."
          (subagents (or (plist-get summary :subagents) 0)))
     (append
      (list (propertize (concat (nth 1 said) " " (nth 3 said)) 'face (nth 2 said))
-           (propertize (plist-get summary :session) 'face 'vigil-ui-strong))
+           (concat (propertize (plist-get summary :session) 'face 'vigil-ui-strong)
+                   (if (plist-get summary :origin)
+                       (propertize (concat "  ⑂ " (plist-get summary :origin))
+                                   'face 'vigil-ui-kind-subagent)
+                     "")))
      (and wide (list (if root (file-name-nondirectory (directory-file-name root)) "")))
      (list
           (if (plist-get summary :turn) (number-to-string (plist-get summary :turn)) "")

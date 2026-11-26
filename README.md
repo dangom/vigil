@@ -261,6 +261,8 @@ without it:
 | `A` | [The archive](#the-archive) |
 | `S` | Another session |
 | `O` | [Every agent, and what each is doing](#every-agent-m-x-vigil-agents) |
+| `K` | [Fork](#another-conversation-from-a-point-of-this-one) the session at the prompt at point |
+| `Q` | [Ask a question aside](#a-question-aside), after the reply at point |
 
 #### What is at point, beside the list
 
@@ -513,7 +515,105 @@ are listed under [Settings](#in-emacs).
   beside it, not beside the prompt that began the turn. It is by time, not by cause:
   work the agent was already doing for the earlier prompt, finished after the message
   arrived, is beside the message.
-- Asking a new question from a reply, or forking the conversation there, is not built.
+
+### Another conversation, from a point of this one
+
+`K` on a prompt in `M-x vigil` forks the session there: a new conversation that knows
+what this one knew at that point and nothing after. This session is left as it is. It
+asks two things.
+
+Where:
+
+| Where | The fork knows | For |
+|---|---|---|
+| before the prompt | everything up to the reply before it | asking something else in its place. The prompt is put in the kill ring, to yank and change. |
+| after its reply | everything up to and with that reply | going on another way from there. In Answers, this is what `K` does. |
+
+And how much of the conversation it carries, having said how big it is there:
+
+| Carry | The fork begins with | Costs |
+|---|---|---|
+| the whole of it | every message up to the point, as it was said | the whole conversation, every turn from then on |
+| a summary | the agent's own summary of it, made as the fork is made | the whole conversation once, to summarize; little from then on |
+| a digest | each prompt and the reply that ended its turn, from vigil's records, as the first prompt of a new conversation | little: no call and no result is in it |
+
+A fork has two halves.
+
+- **The code** is vigil's to make, whatever the agent: a git worktree of its own,
+  `.worktrees/<branch>` in the repository, on a new branch `fork-p<prompt>-<when>`, with
+  the files as the snapshot vigil kept at that point has them. The branch begins where
+  the repository stood then, and what was not committed then is not committed there
+  either. With `C-u K` the fork has no worktree: it works where this session does, on
+  the files as they are now.
+- **The conversation** is the agent's program's to make. The fork's first prompt is
+  vigil's, saying that it is a fork and where its files are.
+
+The run that makes the fork reports to vigil under a name of the fork's own,
+`<session>.<branch>`, so what it does and the snapshots kept of it are the fork's and
+nobody else's. `M-x vigil-agents` lists a fork with what it is a fork of, and its own
+`M-x vigil` says so in its header line.
+
+#### Who opens the agent
+
+Vigil starts no agent. When the fork is made it is handed to
+`vigil-fork-launch-function`, which here only puts the command that takes it up in the
+kill ring:
+
+```
+cd <worktree> && VIGIL_SESSION=<session>.<branch> claude --resume <id>
+```
+
+Whatever starts your agents adds its own way with `add-function`, and vigil's is what is
+left when it declines. Coterie does this by itself when both are loaded: it adds an
+agent to the fork's project, in the fork's worktree (`ct add --worktree <branch>
+--resume <id>`). Neither needs the other.
+
+#### Which programs, and how
+
+Each program whose conversations can be forked is in `vigil-fork-harnesses`, with the
+ways it has of making a fork, the best first. They are tried in turn until one makes it:
+a way a program no longer has costs that way, and not the fork. If the fork then carries
+less than was asked for, that is said.
+
+| Program | Ways, in order |
+|---|---|
+| Claude Code | 1. Resumed up to the message to stop after, and forked (`--resume <id> --resume-session-at <message> --fork-session`). 2. Where the conversation has been summarized since, so that its earlier messages are in its file and no longer in it, or where the first way is refused: a copy of the file up to the point, resumed and forked. 3. A digest, to a new conversation. |
+| pi | A digest, to a new session (`pi -p --session-id <id>`), taken up with `pi --session <id>`. |
+
+A summary is asked of Claude Code by making the fork's first prompt `/compact`, with
+what the fork is to be told as what the summary must keep. Another program is another
+entry: what it is run as, a function giving its ways, and one giving the words that take
+a conversation up.
+
+#### A question aside
+
+`Q` on a prompt asks one question of the session as it stood after that prompt's reply.
+A fork answers, which may read the repository's files (`vigil-fork-ask-tools`), and the
+answer is shown in a buffer of its own. The session is not asked, and knows nothing of
+it. The fork that answered is a conversation like any other, listed among the agents,
+and the buffer says how to take it up.
+
+What to know:
+
+- A fork is made by a run of the program that prints and ends, on your own login.
+  Claude Code's first two ways rest on an option `claude --help` does not list and on
+  resuming a file by its path. Both were tried against Claude Code 2.1.322, and pi's
+  against pi 1.6.0. If either goes, the next way is taken.
+- Carrying the whole, or a summary, sends the whole conversation up to the point once.
+  `K` says how many tokens that is before asking.
+- A digest has what vigil has: the prompts and the replies that ended turns. What the
+  agent read, ran and was told in between is not in it. It is cut to
+  `vigil-fork-digest-limit` characters from its end: the last turns whole, and of those
+  before, what was asked.
+- The worktree has what the snapshot has: what git does not ignore. Files it ignores
+  and the work needs are copied in if named in `vigil-fork-copy-files`; what is
+  installed there (dependencies, builds) is not.
+- A point with no snapshot (snapshots were off, or have been pruned) can only be forked
+  on the files as they are, with `C-u K`.
+- Before the first prompt nothing was said: there is no conversation to fork, only the
+  code, and the worktree alone is made.
+- Nothing removes a fork's worktree or branch: `git worktree remove` and `git branch -d`
+  do.
 
 ### Every agent: `M-x vigil-agents`
 
@@ -534,6 +634,11 @@ in the last day, one a line, those at work first:
 | `◌ quiet` | At work, with no call going and nothing heard for 10 minutes (`vigil-agents-quiet`): it is waiting to be allowed something, or is gone. |
 | `● done` | It replied, and it is your turn. "For" is how long ago. |
 | `○ new` | It began and was given no prompt. |
+
+A [fork](#another-conversation-from-a-point-of-this-one) says under its name what it is
+a fork of, and at which prompt. Where two sessions are one conversation (the run that
+made a fork, and the agent then opened on it under another name), the one last heard of
+is listed.
 
 "#" is the prompt it is on, "Subs" how many subagents it has at work, and "Changed" the
 files and lines that differ since that prompt, as of the last snapshot kept. The last
@@ -1137,7 +1242,7 @@ from the same. `M-x vigil` is four files:
 nothing of how that is shown; `vigil-status-views.el` draws the views;
 `vigil-status-detail.el` is the window beside; and `vigil-status.el` is the buffer
 itself, its commands, its keys and the menu. `vigil-agents.el` lists every session,
-from the same. They read through `vigil-survey.el` and
+from the same, and `vigil-fork.el` makes another conversation from a point of one. They read through `vigil-survey.el` and
 need `vigil.el` only for what acts on an agent's buffer. `vigil-ui.el` is how its buffers and the
 review's are laid out: sheets, tables, blocks of text, folds and tabs. `vigil-purpose.el` says
 what a command was for and what it goes by, from the command as text. Under all of them, `vigil-base.el` is what every
@@ -1241,6 +1346,13 @@ and `M-x vigil-review`:
 | `vigil-agents-recent` | 24 | Hours after it was last heard of that a session is listed by `M-x vigil-agents`. |
 | `vigil-agents-quiet` | 600 | Seconds of nothing heard, with no call going, after which an agent at work is said to be quiet. |
 | `vigil-agents-refresh` | 3 | Seconds between two readings of the list of agents, while it is on screen. |
+| `vigil-fork-harnesses` | Claude Code, pi | The programs whose conversations are forked, and the ways each has. |
+| `vigil-fork-launch-function` | `vigil-fork-launch` | What opens an agent on a fork; what starts agents adds its way to it. |
+| `vigil-fork-worktrees` | `.worktrees` | The directory of a repository a fork's worktree is made in. |
+| `vigil-fork-copy-files` | none | Ignored files to copy into a fork's worktree: `.env`, say. |
+| `vigil-fork-note` | | What a fork is told when it is made. |
+| `vigil-fork-digest-limit` | 60000 | The most characters of a conversation a digest has. |
+| `vigil-fork-ask-tools` | `Read,Grep,Glob` | The tools a question asked aside of Claude Code may be answered with. |
 | `vigil-purpose-rules` | | What makes a command `test`, `check`, `git` or `setup`. |
 | `vigil-purpose-test-files`, `-doc-files` | | What the name of a file of tests, and of documentation, looks like. |
 | `vigil-purpose-looking-programs`, `-looking-git` | | The programs, and what `git` is asked, that only look. |
@@ -1293,6 +1405,8 @@ emacs -Q --batch -L emacs -l tests/vigil-review-tests.el \
 emacs -Q --batch -L emacs -l tests/vigil-status-tests.el \
       -f ert-run-tests-batch-and-exit
 emacs -Q --batch -L emacs -l tests/vigil-purpose-tests.el \
+      -f ert-run-tests-batch-and-exit
+emacs -Q --batch -L emacs -l tests/vigil-fork-tests.el \
       -f ert-run-tests-batch-and-exit
 ```
 

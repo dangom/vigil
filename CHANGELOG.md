@@ -12,6 +12,38 @@ The version is in three places, kept the same: here, `VIGIL_VERSION` in `bin/vig
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-11-25
+
+### Added
+
+- `K` in `M-x vigil` forks the session at the prompt at point, before the prompt or after
+  its reply: a conversation of its own that knows what the session knew there and
+  nothing after, the session left as it is. It carries the whole of the conversation, a
+  summary of it made as the fork is made, or a digest of it from vigil's records, as
+  chosen, having said how big the conversation is there. It works in a git worktree of
+  its own with the files as vigil's snapshot has them at that point; `C-u K` forks on
+  the files as they are.
+- `Q` asks one question aside, of the session as it stood after the reply at point: a
+  fork answers, in a buffer of its own, and the session knows nothing of it.
+- `vigil-fork-harnesses`: each program whose conversations are forked, with the ways it
+  has, tried in turn until one makes the fork. Claude Code: resumed up to a message and
+  forked; a copy of its file up to the point, where it has been summarized since; a
+  digest. pi: a digest, to a new session.
+- `vigil-fork-launch-function`: what opens an agent on a fork. Vigil's own puts the
+  command that does in the kill ring; what starts agents adds its way to it, and vigil
+  knows nothing of what that is.
+- A fork reports to vigil under a name of its own, `<session>.<branch>`, the run that
+  makes it included. `M-x vigil-agents` says what each fork is a fork of, and lists once
+  two sessions that are one conversation; a fork's own buffer says where it came from.
+- `vigil-fork.el`: `vigil-fork-point`, `vigil-fork-digest`, `vigil-fork-worktree`,
+  `vigil-fork-start`, `vigil-fork-ask`, `vigil-fork-origin`, and the options
+  `vigil-fork-worktrees`, `-copy-files`, `-note`, `-digest-limit` and `-ask-tools`.
+
+### Fixed
+
+- Of two prompts given within five seconds, the second was given the first's snapshot,
+  and so what changed after the first. Each has the one kept nearest it.
+
 ## [0.9.0] - 2026-11-25
 
 ### Added
@@ -282,7 +314,8 @@ Everything before versions were kept, from 2026-11-15 on.
 - `vigil setup`, which puts everything in place with one command, and `vigil doctor`,
   which says what is in place.
 
-[Unreleased]: https://github.com/dangom/vigil/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/dangom/vigil/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/dangom/vigil/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/dangom/vigil/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/dangom/vigil/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/dangom/vigil/compare/v0.6.0...v0.7.0

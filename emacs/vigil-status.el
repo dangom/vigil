@@ -50,6 +50,7 @@
 (require 'vigil-status-session)
 (require 'vigil-status-views)
 (require 'vigil-status-detail)
+(require 'vigil-fork)
 
 (declare-function vigil-context "vigil")
 (declare-function vigil-prompts "vigil")
@@ -502,6 +503,96 @@ written."
 
 (autoload 'vigil-agents "vigil-agents" "List every agent, and what each is doing." t)
 
+;;;; Another conversation, from a point of this one
+
+(defun vigil-status--fork-point (where)
+  "The point a fork is made at: the turn at point, WHERE its prompt or reply.
+WHERE is `before' or `after'.  Gives (POINT SNAPSHOT TIME): the point as
+`vigil-fork-point' gives it, the commit vigil kept of the files there, or
+nil if it kept none, and when that was."
+  (let* ((index (or (get-text-property (point) 'vigil-status-turn)
+                    (user-error "No prompt here to fork from")))
+         (turn (cl-find index vigil-status--turns
+                        :key (lambda (turn) (plist-get turn :index))))
+         (next (cl-find (1+ index) vigil-status--turns
+                        :key (lambda (turn) (plist-get turn :index))))
+         (kept (vigil-status--built-after turn))
+         (reply (plist-get turn :reply)))
+    (when (and (eq where 'after) (null reply))
+      (user-error "Prompt %d has no reply yet to fork after" index))
+    (list (vigil-fork-point vigil-status--session vigil-status--turns index where)
+          (if (eq where 'before) (nth 3 kept) (nth 4 kept))
+          (if (eq where 'before)
+              (plist-get turn :start)
+            (if next (plist-get next :start) (vigil-survey-step-time reply))))))
+
+(defun vigil-status--read-where ()
+  "Ask where of the turn at point a fork is made: `before' or `after'."
+  (if (eq vigil-status--view 'answers)
+      'after
+    (pcase (car (read-multiple-choice
+                 "Fork "
+                 '((?b "before this prompt" "To ask something else in its place.")
+                   (?a "after its reply" "To go on another way from there."))))
+      (?b 'before)
+      (_ 'after))))
+
+(defun vigil-status--read-how (point)
+  "Ask what a fork at POINT carries of the conversation.
+`whole', `summary' or `digest'; saying how much there is of it, where its
+file says."
+  (let ((tokens (plist-get (plist-get point :cut) :tokens)))
+    (pcase (car (read-multiple-choice
+                 (format "The conversation there is %s.  Carry "
+                         (if tokens
+                             (format "about %dk tokens" (round tokens 1000))
+                           (vigil-ui-plural (length (plist-get point :said)) "turn")))
+                 '((?w "the whole of it" "Every message up to the point, as it was said.")
+                   (?s "a summary" "Summarized by the agent as the fork is made: lighter from then on.")
+                   (?d "a digest" "Each prompt and the reply that ended its turn, from vigil's records: lightest, and no call or result in it."))))
+      (?s 'summary)
+      (?d 'digest)
+      (_ 'whole))))
+
+(defun vigil-status-fork (where here)
+  "Fork this session at the prompt at point, and have an agent opened on the fork.
+WHERE is `before' the prompt, to ask something else in its place, or
+`after' its reply, to go on another way: asked for, and in the answers view
+`after'.  How much of the conversation the fork carries is asked for too:
+the whole of it, a summary, or a digest.  This session is left as it is.
+
+The fork works in a git worktree of its own, on a branch of its own, with
+the files as vigil's snapshot has them at that point.  With a prefix
+argument, HERE, it works where this session does, on the files as they are
+now."
+  (interactive (list (vigil-status--read-where) current-prefix-arg))
+  (unless vigil-status--root
+    (user-error "This session works in no repository"))
+  (pcase-let ((`(,point ,snapshot ,time) (vigil-status--fork-point where)))
+    (unless (or here snapshot)
+      (user-error "No snapshot was kept at that point: with a prefix argument, fork on the files as they are"))
+    (let ((how (if (vigil-fork-empty-p point) 'whole (vigil-status--read-how point))))
+      (when (eq where 'before)
+        (when-let* ((text (get-text-property (point) 'vigil-status-text)))
+          (kill-new text)))
+      (vigil-fork-start point how vigil-status--root (and (not here) snapshot) time))))
+
+(defun vigil-status-ask (question)
+  "Ask QUESTION aside, of this session as it stood after the reply at point.
+A fork of it answers, which may read the repository's files, and the answer
+is shown in a buffer of its own.  This session is left as it is, and knows
+nothing of the question."
+  (interactive
+   (progn
+     (unless (get-text-property (point) 'vigil-status-turn)
+       (user-error "No reply here to ask anything of"))
+     (list (read-string (format "Ask, after the reply to prompt %d: "
+                                (get-text-property (point) 'vigil-status-turn))))))
+  (when (string-empty-p (string-trim question))
+    (user-error "Nothing was asked"))
+  (pcase-let ((`(,point . ,_) (vigil-status--fork-point 'after)))
+    (vigil-fork-ask point (or vigil-status--root default-directory) question)))
+
 ;;;; The menu, the keys and the mode
 
 ;;;###autoload (autoload 'vigil-menu "vigil-status" nil t)
@@ -515,7 +606,9 @@ written."
     ("u" "Subagents, and what each did" vigil-status-show-subagents)
     ("l" "Changes: what is changing now" vigil-status-show-changes)
     ("b" "Build: prompts and commits" vigil-status-show-build)
-    ("v" "Beside the list, or under its lines" vigil-status-toggle-detail)]
+    ("v" "Beside the list, or under its lines" vigil-status-toggle-detail)
+    ("K" "Fork from the prompt at point" vigil-status-fork)
+    ("Q" "Ask aside, after the reply at point" vigil-status-ask)]
    ["Elsewhere"
     ("r" "Review what it built" vigil-status-review)
     ("x" "Context" vigil-status-context)
@@ -577,6 +670,8 @@ written."
 (define-key vigil-status-mode-map (kbd "A") #'vigil-status-archive)
 (define-key vigil-status-mode-map (kbd "S") #'vigil-status-switch)
 (define-key vigil-status-mode-map (kbd "O") #'vigil-agents)
+(define-key vigil-status-mode-map (kbd "K") #'vigil-status-fork)
+(define-key vigil-status-mode-map (kbd "Q") #'vigil-status-ask)
 (define-key vigil-status-mode-map (kbd "?") #'vigil-menu)
 (define-key vigil-status-mode-map (kbd "h") #'vigil-menu)
 

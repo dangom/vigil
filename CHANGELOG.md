@@ -14,6 +14,13 @@ The version is in three places, kept the same: here, `VIGIL_VERSION` in `bin/vig
 
 ### Added
 
+- The hook keeps the files a command names outside the directory it runs in -- a script
+  in `/tmp`, the file its output is sent to -- as they are when the command begins and
+  when it ends, by what is in them (`VIGIL_FILES_MAX`, `VIGIL_FILES_MOST`,
+  `VIGIL_FILES_DAYS`). A command inspected shows them under Files: the file as the
+  command found it, what the command changed in it, what it wrote, and, while it runs,
+  the end of a file as it is now. `vigil-kept.el`, `vigil-kept-lines`,
+  `vigil-kept-now-lines`.
 - vigil works without cooked. Every file loads in an Emacs that has nothing of it, and
   a session whose agent runs in any other terminal, started with `VIGIL_SESSION` set, is
   shown by `M-x vigil` as any is. A call opens from a list where the agent is in no

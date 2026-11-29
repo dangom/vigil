@@ -113,6 +113,58 @@ _tool_event() {
   [ "$(jq -r .tool_use_id "${files[2]}")" = "toolu_5" ]
 }
 
+@test "the hook keeps the files a command names elsewhere, as they are, and says which" {
+  export VIGIL_SESSION=proj.1
+  mkdir -p "$TEST_TEMP/proj" "$TEST_TEMP/elsewhere"
+  printf '#!/bin/sh\necho hi\n' > "$TEST_TEMP/elsewhere/run.sh"
+  printf 'of the project\n' > "$TEST_TEMP/proj/a.txt"
+  printf '\0\1\2' > "$TEST_TEMP/elsewhere/blob"
+  event() {
+    python3 - "$TEST_TEMP" "$1" << 'PYEOF'
+import json, sys
+t, name = sys.argv[1], sys.argv[2]
+command = ("out=%s/elsewhere/out.txt; rm -f $out; sed -e 's|/tmp/x\\.[a-z]*|$s|' %s/elsewhere/run.sh;"
+           " %s/elsewhere/run.sh a.txt > /dev/null; cat %s/elsewhere/blob /usr/bin/env %s/proj/a.txt"
+           " <<EOF\n%s/elsewhere/never.txt\nEOF") % (t, t, t, t, t, t)
+print(json.dumps({"hook_event_name": name, "tool_name": "Bash", "tool_use_id": "c1",
+                  "cwd": t + "/proj", "tool_input": {"command": command}}))
+PYEOF
+  }
+  said() {
+    python3 -c 'import json, sys; e = json.load(open(sys.argv[1])); print("\n".join(
+        "%s %s %s" % (f["path"].rsplit("/", 1)[1], f.get("bytes", "-"), "kept" if "sha" in f else "-")
+        for f in e.get("vigil_files", [])))' "$1"
+  }
+  event PreToolUse | vigil_hook
+  first=$(ls "$VIGIL_RECORDS_DIR/proj.1"/*.json)
+  # What is not there yet, what is kept, and what is not text: not the
+  # project's own, the system's, what a heredoc holds, or a pattern.
+  [ "$(said "$first")" = "out.txt - -
+run.sh 18 kept
+blob 3 -" ]
+  kept=$(find "$VIGIL_DATA_DIR/files" -type f)
+  [ "$(cat "$kept")" = "$(cat "$TEST_TEMP/elsewhere/run.sh")" ]
+  [ "$(stat -f '%Lp' "$kept" 2>/dev/null || stat -c '%a' "$kept")" = 600 ]
+  # When it has ended: the same file is kept once, and one changed, again.
+  printf 'PASS\n' > "$TEST_TEMP/elsewhere/out.txt"
+  event PostToolUse | vigil_hook
+  second=$(ls "$VIGIL_RECORDS_DIR/proj.1"/*.json | grep -v "$first")
+  [ "$(said "$second")" = "out.txt 5 kept
+run.sh 18 kept
+blob 3 -" ]
+  [ "$(find "$VIGIL_DATA_DIR/files" -type f | wc -l | tr -d ' ')" = 2 ]
+  # None over the size, and none at all where that is 0.
+  rm -rf "$VIGIL_DATA_DIR/files"
+  VIGIL_FILES_MAX=4 vigil_hook < <(event PreToolUse)
+  [ ! -d "$VIGIL_DATA_DIR/files" ]
+  VIGIL_FILES_MAX=0 vigil_hook < <(event PreToolUse)
+  last=$(ls -t "$VIGIL_RECORDS_DIR/proj.1"/*.json | head -1)
+  [ -z "$(said "$last")" ]
+  # A call that is no command is left as it came.
+  echo '{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"file_path":"/tmp/x"}}' | vigil_hook
+  ! grep -l vigil_files "$(ls -t "$VIGIL_RECORDS_DIR/proj.1"/*.json | head -1)"
+}
+
 @test "what is kept is readable by its owner only" {
   export COOKED_HOST_SESSION="proj.1"
   printf '{"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": "secret"}\n' \

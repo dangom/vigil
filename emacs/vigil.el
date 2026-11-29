@@ -104,6 +104,7 @@
   t)
 
 (declare-function cooked-paste-string "cooked-keys")
+(declare-function vigil-kept-shown "vigil-kept")
 (declare-function cooked-runs "cooked-run")
 (declare-function cooked-run-buffer "cooked-run")
 (defvar cooked-host-name)
@@ -128,6 +129,9 @@ The program's VIGIL_RECORDS_DIR: a directory for each session, named for it."
   "One tool call, as its reports describe it."
   id name input response cwd start end duration
   (context nil :documentation "The tokens of context it was made in, if its report says.")
+  (files-before nil :documentation
+                "The files its command names elsewhere, as it found them: see vigil-kept.el.")
+  (files-after nil :documentation "The same, as it left them.")
   (agent nil :documentation "The id of the subagent it was made by, if any.")
   (subagent nil :documentation "For a call that launched one, its subagent.")
   (annotation nil :documentation "Its mark in the conversation, if found.")
@@ -372,6 +376,11 @@ NAME tells an unreadable report (REPORT nil) apart from others."
                   (nconc (vigil-subagent-calls subagent) (list call)))
             (unless (vigil-subagent-start subagent)
               (setf (vigil-subagent-start subagent) time)))))
+      (when-let* ((files (alist-get 'vigil_files report))
+                  ((consp files)))
+        (if (equal event "PreToolUse")
+            (setf (vigil-call-files-before call) files)
+          (setf (vigil-call-files-after call) files)))
       (if (equal event "PreToolUse")
           (setf (vigil-call-start call) (min time (vigil-call-start call)))
         (let ((response (vigil--write-patch call (alist-get 'tool_response report))))
@@ -1073,7 +1082,10 @@ with the scripts it names, read against DIRECTORY, with `vigil-show-scripts'."
      ((stringp response) (insert (vigil--colours response) "\n")))
     ;; Last: what the command printed is what is looked for first.
     (when-let* (((and vigil--tidy vigil-show-scripts))
-                (scripts (ignore-errors (vigil-command-scripts command directory))))
+                (scripts (cl-remove-if
+                          ;; One kept as the command found it is shown as that.
+                          (lambda (file) (member file vigil--kept-shown))
+                          (ignore-errors (vigil-command-scripts command directory)))))
       (insert "\n")
       (vigil--section "Scripts")
       (vigil-command-insert-scripts scripts))))
@@ -1222,6 +1234,10 @@ A text file highlighted in its mode; an image, as the image."
            (dolist (file files) (insert file "\n")))
           (t (vigil--insert-json response)))))
 
+(defvar vigil--kept-shown nil
+  "While a call is drawn: the files of it that are shown as they were kept.
+So that a script is not shown twice, once as it is now.")
+
 (defun vigil--insert-body (call)
   "Insert what CALL was given and what it gave back, drawn for its kind.
 Whatever goes wrong drawing one kind of call, the call is still shown, as
@@ -1229,7 +1245,9 @@ JSON."
   (let* ((name (vigil-call-name call))
          (input (vigil-call-input call))
          (response (vigil-call-response call))
-         (start (point)))
+         (start (point))
+         (vigil--kept-shown
+          (and (fboundp 'vigil-kept-shown) (vigil-kept-shown call))))
     (condition-case-unless-debug nil
         (cond
          ((vigil-call-unreadable call)
@@ -2196,4 +2214,8 @@ An agent may be started in a session long after a buffer was attached to it."
   (vigil--enable-everywhere))
 
 (provide 'vigil)
+
+;; What is shown of a call besides its report, where nothing else is asked
+;; for it: the files it named, as they were kept.
+(require 'vigil-kept)
 ;;; vigil.el ends here

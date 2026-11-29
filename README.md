@@ -84,6 +84,7 @@ prompts, including any secrets the agent read.
 | `records/<session>/` | One JSON file per hook event, as Claude Code wrote it (or pi's extension). | The newest 2,000 per session. Cleared when a new conversation starts under the same session name, and after 14 days without a report. |
 | `prompts.jsonl` | Every prompt given to an agent. | The newest 5,000. |
 | `archive/` | Every event again, verbatim, per conversation. | Indefinitely. `VIGIL_ARCHIVE=0` turns it off. |
+| `files/` | The files commands named outside the directory they ran in, as they were: see [The files a command named, as they were](#the-files-a-command-named-as-they-were). | 180 days after a command last named them. `VIGIL_FILES_MAX=0` keeps none. |
 
 An event over its size limit (4 MB in the records, 1 MB in the archive) keeps its shape,
 but its biggest values are replaced by `{"vigil_truncated": true, "bytes": N, "head": "…"}`.
@@ -965,6 +966,36 @@ The files are shown as they are now. One changed since the command ran is shown 
 was changed, and the heading says so. Nothing is run: the command is parsed by shfmt and
 the files are read.
 
+### The files a command named, as they were
+
+An agent writes a script to `/tmp`, runs it with what it prints sent to another file
+there, and waits. The command says only the names, and by the time you ask what took
+four minutes the script has been changed or removed. So the hook keeps such files: those
+a command names outside the directory it runs in, as they are when it begins and again
+when it ends. Inspecting the command, from anywhere a call opens, shows them under its
+output, under Files:
+
+- a file as the command found it, highlighted, its first 40 lines (`vigil-kept-lines`);
+- what the command changed in it, as a diff; or all of it, where it was not there
+  before: what it wrote;
+- while the command is still running, the last 15 lines (`vigil-kept-now-lines`) of a
+  file that has changed since it began, and how long ago: what it has written so far.
+  `c` in `M-x vigil-running` shows this for the command at point.
+
+`RET` on a file's name shows all of it as it was kept. A script shown this way is not
+shown again as it is now.
+
+What is kept is what the command's words write out as a path, beginning with `/`, `~/`
+or `../`: outside the directory the command runs in, whose files the snapshots keep, and
+outside the system's own directories; text, and no bigger than 256 KB
+(`VIGIL_FILES_MAX`); at most 16 for a command (`VIGIL_FILES_MOST`). A path the shell
+would have to work out (`$out`, a glob) is not followed, but where it is set is
+(`out=/tmp/page.out`). A file is kept once however many commands name it, by what is in
+it, and for 180 days after one last did (`VIGIL_FILES_DAYS`). One that is too big or not
+text is named with its size, and one that is not there yet is named, since it may be
+what the command is about to write. Only an agent that reports through `vigil hook`
+after this was added has them: older commands show none.
+
 ### Commands as they run
 
 With `vigil install-shell` (see above), a command that is still running opens as a
@@ -1559,6 +1590,9 @@ In Emacs (`(require 'vigil-archive)`):
 | `VIGIL_COVERAGE_DIR` | `$VIGIL_DATA_DIR/coverage` | Where coverage is written. |
 | `VIGIL_SNAPSHOTS` | 1 | 0 keeps no snapshot, whatever `vigil snapshots` says. |
 | `VIGIL_SNAPSHOT_MAX` | 1048576 | Bytes of the biggest untracked file a snapshot keeps. |
+| `VIGIL_FILES_MAX` | 262144 | Bytes of the biggest file kept of those a command names elsewhere; 0 keeps none. |
+| `VIGIL_FILES_MOST` | 16 | How many such files are kept for one command. |
+| `VIGIL_FILES_DAYS` | 180 | Days after a command last named it that a kept file is deleted. |
 | `VIGIL_SNAPSHOT_CALLS` | 1 | 0 keeps no snapshot around commands, only at prompts and stops. |
 | `VIGIL_SNAPSHOT_REF` | `refs/worktree/vigil/snapshots` | The ref snapshots are kept under. |
 | `VIGIL_PI_EXTENSIONS` | `~/.pi/agent/extensions` | Where pi's extension is installed. |
@@ -1659,6 +1693,8 @@ emacs -Q --batch -L emacs -l tests/vigil-tokens-tests.el \
 emacs -Q --batch -L emacs -l tests/vigil-grammars-tests.el \
       -f ert-run-tests-batch-and-exit
 emacs -Q --batch -L emacs -l tests/vigil-without-cooked-tests.el \
+      -f ert-run-tests-batch-and-exit
+emacs -Q --batch -L emacs -l tests/vigil-kept-tests.el \
       -f ert-run-tests-batch-and-exit
 ```
 

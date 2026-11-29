@@ -68,6 +68,14 @@ VIGIL_VERSION=0.11.0
 : "${VIGIL_SETTINGS:=$HOME/.claude/settings.json}"
 # Where the programs an agent's commands run write which functions they ran.
 : "${VIGIL_COVERAGE_DIR:=$VIGIL_DATA_DIR/coverage}"
+# The files a command names outside the directory it runs in -- a script in
+# /tmp, the file it writes what it finds to -- kept as they were when it began
+# and when it ended: none over VIGIL_FILES_MAX bytes (0 keeps none), at most
+# VIGIL_FILES_MOST for a command, and for VIGIL_FILES_DAYS days.
+: "${VIGIL_FILES_DIR:=$VIGIL_DATA_DIR/files}"
+: "${VIGIL_FILES_MAX:=262144}"
+: "${VIGIL_FILES_MOST:=16}"
+: "${VIGIL_FILES_DAYS:=180}"
 # Snapshots: the ref they are kept under, one per working tree, and the size
 # over which a file git does not track is left out of them.
 : "${VIGIL_SNAPSHOT_REF:=refs/worktree/vigil/snapshots}"
@@ -136,6 +144,7 @@ vigil_hook() {
       name="$VIGIL_EVENT_TIME"
     fi
     name="$name-$$-$RANDOM.json"
+    _vigil_keep_files "$event"
     if mkdir -p "$dir" 2>/dev/null \
         && _vigil_fit "$event" "$VIGIL_RECORD_MAX" > "$dir/.$$.tmp" \
         && printf '\n' >> "$dir/.$$.tmp" \
@@ -148,6 +157,98 @@ vigil_hook() {
     fi
   fi
   rm -f "$event"
+}
+
+# Keep the files the command of the event in $1 names, and say in the event
+# which: "vigil_files", a list of {"path", and where it was kept "sha",
+# "bytes", "mtime"}.  For a command about to run and one that has ended, so
+# that a file is kept as the command found it and as it left it.
+#
+# A command's own files are the repository's, which snapshots keep.  What it
+# names elsewhere is not: the script an agent wrote to /tmp and ran, the file
+# it sent what it printed to.  Those are gone or changed by the time anyone
+# asks what took so long.  So: words of the command that are written out as
+# paths (/..., ~/..., ../...), outside the directory it runs in and outside
+# the system's own; text, and small.  A file is kept once however often it
+# is named, by what is in it.  A path that is not there yet is named too:
+# it may be what the command is about to write.
+#
+# Only the words are read, as text: nothing is expanded or run.  Whatever
+# goes wrong, the event is kept as it came.
+_vigil_keep_files() {
+  local event="$1"
+  [ "${VIGIL_FILES_MAX:-0}" -gt 0 ] 2>/dev/null || return 0
+  grep -Eq '"hook_event_name"[[:space:]]*:[[:space:]]*"(Pre|Post)ToolUse"' "$event" 2>/dev/null || return 0
+  grep -q '"command"' "$event" 2>/dev/null || return 0
+  python3 - "$event" "$VIGIL_FILES_DIR" "$VIGIL_FILES_MAX" "$VIGIL_FILES_MOST" \
+      "$VIGIL_FILES_DAYS" << 'PYEOF' 2>/dev/null || true
+import hashlib, json, os, random, re, sys, time
+path, root, limit, most, days = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+event = json.load(open(path, encoding="utf-8"))
+tool_input = event.get("tool_input")
+command = tool_input.get("command") if isinstance(tool_input, dict) else None
+if event.get("hook_event_name") not in ("PreToolUse", "PostToolUse") or not isinstance(command, str):
+    sys.exit(0)
+cwd = event.get("cwd") if isinstance(event.get("cwd"), str) else os.getcwd()
+# What a heredoc holds is text the command was handed, not its own words.
+command = re.sub(r"(<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2[^\n]*)\n.*?\n[ \t]*\3[ \t]*(?=\n|$)",
+                 r"\1", command, flags=re.S)
+system = ("/usr/", "/bin/", "/sbin/", "/opt/", "/System/", "/Library/", "/Applications/",
+          "/dev/", "/proc/", "/sys/", "/etc/", "/nix/", "/snap/", "/lib/", "/lib64/", "/boot/")
+here = os.path.realpath(cwd) + os.sep
+found, seen = [], set()
+for word in re.split(r"[\s;|&()<>\"'`=,]+", command):
+    if not re.fullmatch(r"(?:/|~/|\.\./)[A-Za-z0-9_@%+~./-]*[A-Za-z0-9_@%+~-]", word):
+        continue
+    name = os.path.abspath(os.path.join(cwd, os.path.expanduser(word)))
+    if name in seen or (name + os.sep).startswith(system) \
+       or (os.path.realpath(name) + os.sep).startswith(here):
+        continue
+    seen.add(name)
+    if len(found) >= most:
+        break
+    if not os.path.lexists(name):
+        if os.path.isdir(os.path.dirname(name)):
+            found.append({"path": name})
+        continue
+    if not os.path.isfile(name):
+        continue
+    size = os.path.getsize(name)
+    entry = {"path": name, "bytes": size, "mtime": os.path.getmtime(name)}
+    if size <= limit:
+        with open(name, "rb") as source:
+            data = source.read(limit + 1)
+        if len(data) <= limit and b"\0" not in data[:4096]:
+            sha = hashlib.sha256(data).hexdigest()
+            kept = os.path.join(root, sha[:2], sha)
+            if not os.path.exists(kept):
+                os.makedirs(os.path.dirname(kept), mode=0o700, exist_ok=True)
+                partial = "%s.%d" % (kept, os.getpid())
+                with open(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as out:
+                    out.write(data)
+                os.replace(partial, kept)
+            else:
+                os.utime(kept)
+            entry["sha"] = sha
+    found.append(entry)
+if found:
+    event["vigil_files"] = found
+    partial = "%s.files.%d" % (path, os.getpid())
+    with open(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as out:
+        json.dump(event, out, ensure_ascii=False)
+    os.replace(partial, path)
+# Now and then: what was kept, and named by nothing for a long time, goes.
+if days > 0 and random.random() < 0.01 and os.path.isdir(root):
+    old = time.time() - days * 86400
+    for directory, _, names in os.walk(root):
+        for name in names:
+            full = os.path.join(directory, name)
+            try:
+                if os.path.getmtime(full) < old:
+                    os.remove(full)
+            except OSError:
+                pass
+PYEOF
 }
 
 # Whether this agent runs its commands through bin/vigil-shell, said by a file

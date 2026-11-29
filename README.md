@@ -856,7 +856,17 @@ What to know:
 ### Calls in the conversation
 
 A wedge in the fringe marks each line where a command ran, a file was changed or a
-subagent was launched. When the agent shows calls only as a summary ("Read 2 files"),
+subagent was launched. The agent says "Bash" for every command; the wedge is coloured
+for what the call was, as it is drawn in a timeline (`vigil-mark-kinds`): a read or a
+search, and a command that only looked; an edit, and a command that wrote a file; any
+other command; a subagent; what came from outside; any other call. Several calls marked
+on one line have the colour of what most of them were. In the right fringe of
+a marked line is a gauge of how full the context was when the call was made
+(`vigil-mark-context`): a box filled from its bottom, in eight levels, full at
+`vigil-context-window` tokens (200k), and in another colour when it was nearly full. It
+takes no room of the line's; the mark's tooltip says the number. The faces are
+`vigil-mark-read`, `-edit`, `-command`, `-subagent`, `-outside`, `-other`,
+`vigil-mark-context-size` and `vigil-mark-context-full`. When the agent shows calls only as a summary ("Read 2 files"),
 they are marked together on that line. Click a wedge, or press RET on the line, and a
 small frame opens over the agent. It shows a command highlighted as shell with its
 output, an edit as a diff, a file that was read with its contents (an image as the image),

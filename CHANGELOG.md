@@ -22,6 +22,12 @@ The version is in three places, kept the same: here, `VIGIL_VERSION` in `bin/vig
   frame. `X`, the context entry by entry, works the same way.
 - `vigil-session`: a buffer that names a session is its agent's, as one attached to a
   hosted session of cooked's is. For another terminal inside Emacs.
+- In the agent's conversation, the mark of a call is coloured for what the call was: a
+  read (a command that only looked among them), an edit (a command that wrote a file), a
+  command, a subagent, what came from outside, or another call; and a gauge in the right
+  fringe of its line says how full the context was when it was made, of
+  `vigil-context-window`. `vigil-mark-kinds`, `vigil-mark-context`, and the faces
+  `vigil-mark-read` and the rest.
 - `vigil-show.el`: how vigil shows a buffer over what is there. cooked's pop-up where it
   can be loaded, a window where it cannot.
 

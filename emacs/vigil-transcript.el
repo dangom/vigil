@@ -38,12 +38,16 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'vigil)
+(require 'vigil-ui)
 (require 'pulse)
 
 (declare-function cooked-annotate "cooked-annotate")
 (declare-function cooked-annotation-data "cooked-annotate")
 (declare-function cooked-annotation-beg "cooked-annotate")
 (declare-function cooked-annotation-delete "cooked-annotate")
+(declare-function cooked-annotation-overlay "cooked-annotate")
+(declare-function cooked-annotation-face "cooked-annotate")
+(declare-function cooked-annotation-help "cooked-annotate")
 (defvar cooked-prompt-positions-functions)
 (defvar cooked-file-open-function)
 (defvar cooked-copy-unwrap)
@@ -73,6 +77,158 @@ The agent may draw the line a little after the call has finished."
 (defun vigil--help (call)
   "One line saying what CALL was."
   (format "%s: %s" (vigil-call-name call) (vigil--summary call)))
+
+;;;; What a mark says of its call
+
+;; Every command is "Bash" where the agent shows it.  What it was is known
+;; here: its mark is coloured for it, as it is drawn in a timeline; and in
+;; the fringe at the other end of its line is how full the context was when
+;; it was made.
+
+(defcustom vigil-mark-kinds t
+  "Whether the mark of a call is coloured for what the call was.
+A read or a search, and a command that only looked; an edit, and a command
+that wrote a file; any other command; a subagent; what came from outside;
+and any other call.  Otherwise every mark is cooked's own colour."
+  :type 'boolean
+  :group 'vigil)
+
+(defcustom vigil-mark-context t
+  "Whether the line of a call says how big the context was when it was made.
+A gauge in the right fringe: as full as the tokens the request that made the
+call had read are of `vigil-context-window'."
+  :type 'boolean
+  :group 'vigil)
+
+(defcustom vigil-context-window 200000
+  "How many tokens a context holds: what the gauge of a call's line is full at."
+  :type 'natnum
+  :group 'vigil)
+
+(defface vigil-mark-read '((t :inherit (vigil-ui-kind-read fringe)))
+  "The mark of a read or a search, and of a command that only looked."
+  :group 'vigil)
+
+(defface vigil-mark-edit '((t :inherit (vigil-ui-kind-edit fringe)))
+  "The mark of an edit, and of a command that wrote a file."
+  :group 'vigil)
+
+(defface vigil-mark-command '((t :inherit (vigil-ui-kind-command fringe)))
+  "The mark of a command that ran something."
+  :group 'vigil)
+
+(defface vigil-mark-subagent '((t :inherit (vigil-ui-kind-subagent fringe)))
+  "The mark of a subagent."
+  :group 'vigil)
+
+(defface vigil-mark-outside '((t :inherit (font-lock-type-face fringe)))
+  "The mark of what came from outside: the web, another service."
+  :group 'vigil)
+
+(defface vigil-mark-other '((t :inherit (vigil-ui-kind-other fringe)))
+  "The mark of any other call."
+  :group 'vigil)
+
+(defface vigil-mark-context-size '((t :inherit (shadow fringe)))
+  "The gauge of how big the context was when a call was made."
+  :group 'vigil)
+
+(defface vigil-mark-context-full '((t :inherit (warning fringe)))
+  "The gauge of a context that was nearly full when a call was made."
+  :group 'vigil)
+
+(defun vigil--mark-kind (call)
+  "What CALL was, for the colour of its mark: `read', `edit', `command',
+`subagent', `outside' or `other'."
+  (let* ((input (vigil-call-input call))
+         (command (and (consp input) (alist-get 'command input))))
+    (cond ((or (vigil-call-subagent call) (vigil--launcher-p call)) 'subagent)
+          ((stringp command)
+           (cond ((ignore-errors (vigil-purpose-looks-p command)) 'read)
+                 ((ignore-errors (vigil-purpose-writes-p command)) 'edit)
+                 (t 'command)))
+          (t (pcase (vigil-tokens--call-sector (vigil-call-name call) input)
+               ('read 'read) ('edit 'edit) ('command 'command)
+               ('subagent 'subagent) ('outside 'outside)
+               (_ 'other))))))
+
+(defun vigil--mark-face (data)
+  "The face of the mark of DATA, a call or a run of them; nil for cooked's own.
+A run's is what most of it was: of equals, what did most -- an edit before a
+command, a command before a read."
+  (when vigil-mark-kinds
+    (let* ((calls (if (vigil--group-p data) data (list data)))
+           (counts (mapcar (lambda (kind)
+                             (cons kind (cl-count kind calls :key #'vigil--mark-kind)))
+                           '(edit command subagent outside other read)))
+           ;; The first of the most: they are in that order.
+           (most (apply #'max (mapcar #'cdr counts)))
+           (kind (car (rassq most counts))))
+      (intern (format "vigil-mark-%s" kind)))))
+
+(defun vigil--mark-context (data)
+  "How many tokens the context was when DATA, a call or a run of them, was made.
+The last of a run's.  Nil where that is not known."
+  (when-let* ((call (if (vigil--group-p data) (car (last data)) data))
+              ((vigil-call-p call)))
+    (ignore-errors (vigil--context call (current-buffer)))))
+
+(defconst vigil--mark-levels 8
+  "How many levels the gauge of a context has, above empty.")
+
+(when (fboundp 'define-fringe-bitmap)
+  ;; A box, filled from its bottom: empty, then a level for each row inside.
+  (dotimes (level (1+ vigil--mark-levels))
+    (define-fringe-bitmap (intern (format "vigil-context-%d" level))
+      (vconcat (list #b11111111)
+               (make-list (- vigil--mark-levels level) #b10000001)
+               (make-list level #b11111111)
+               (list #b11111111))
+      nil nil 'center)))
+
+(defun vigil--mark-level (tokens)
+  "How full a context of TOKENS is, from 0 to `vigil--mark-levels'.
+Of `vigil-context-window'; what is in it at all is a level."
+  (if (<= tokens 0)
+      0
+    (max 1 (min vigil--mark-levels
+                (round (* vigil--mark-levels
+                          (/ (float tokens) (max 1 vigil-context-window))))))))
+
+(defun vigil--mark-dress (annotation)
+  "Have ANNOTATION's line say how big the context was when its call was made.
+A gauge in the right fringe, as full as the context was of
+`vigil-context-window', which takes no room of the line's; and how many
+tokens that was, where the mark says what the call was.  Nothing where
+nothing is known.  Done again, it says what is known now."
+  (when-let* ((overlay (cooked-annotation-overlay annotation))
+              ((overlay-buffer overlay)))
+    (let* ((tokens (and vigil-mark-context
+                        (vigil--mark-context (cooked-annotation-data annotation))))
+           (level (and tokens (vigil--mark-level tokens))))
+      (overlay-put
+       overlay 'after-string
+       (and level
+            (propertize " " 'display
+                        `(right-fringe ,(intern (format "vigil-context-%d" level))
+                                       ,(if (>= level (1- vigil--mark-levels))
+                                            'vigil-mark-context-full
+                                          'vigil-mark-context-size)))))
+      (overlay-put
+       overlay 'help-echo
+       (concat (cooked-annotation-help annotation)
+               (if tokens
+                   (format "\n%s of context when it was made" (vigil-tokens-said tokens))
+                 ""))))))
+
+(defun vigil--mark-dress-all ()
+  "Have every marked line say what is known of its call's context now."
+  (let (seen)
+    (dolist (call vigil--order)
+      (when-let* ((annotation (vigil-call-annotation call))
+                  ((not (memq annotation seen))))
+        (push annotation seen)
+        (vigil--mark-dress annotation)))))
 
 (defun vigil--find (call ceiling)
   "The line start below CEILING where CALL shows, back no further than the floor.
@@ -256,6 +412,7 @@ are few of them, and a call that comes back unmarked rejoins its run."
                     (when line
                       (let ((group (cooked-annotate
                                     line line :data run :action #'vigil--activate
+                                    :face (vigil--mark-face run)
                                     :removed #'vigil--unmarked
                                     :help (mapconcat #'vigil--help run "\n"))))
                         (dolist (inner run)
@@ -351,6 +508,7 @@ than the newest call already marked."
                         (cooked-annotate pos pos
                                          :help (vigil--help call)
                                          :data call
+                                         :face (vigil--mark-face call)
                                          :action #'vigil--activate
                                          :removed #'vigil--unmarked))
                   (setq ceiling pos))
@@ -358,6 +516,7 @@ than the newest call already marked."
                 (setq waiting t)
                 (throw 'wait nil)))))))
       (unless waiting (vigil--group-unmarked))
+      (vigil--mark-dress-all)
       (when waiting (vigil--anchor-later vigil-anchor-retry)))))
 
 (defun vigil--activate (annotation)

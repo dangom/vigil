@@ -127,6 +127,73 @@ it was edited is marked at the edit."
       (should (< (cooked-annotation-beg (vigil-call-annotation (nth 0 calls)))
                  (cooked-annotation-beg (vigil-call-annotation (nth 2 calls))))))))
 
+(ert-deftest vigil-colours-a-mark-for-what-its-call-was ()
+  "A call's mark is coloured for what it was, which its tool's name does not
+say: a command that only looked is a read.  And its line says, at its right,
+how full the context was when it was made, as a gauge in the fringe."
+  (vigil-tests--with-agent vigil-tests--conversation
+    (vigil-tests--write dir "PostToolUse" "t1" "Bash" '((command . "ls -la"))
+                        '((stdout . "total 16")))
+    (vigil-tests--write dir "PostToolUse" "t2" "Edit"
+                        '((file_path . "/tmp/proj/notes.txt")
+                          (old_string . "beta") (new_string . "BETA"))
+                        '((filePath . "/tmp/proj/notes.txt")))
+    (vigil-mode 1)
+    (vigil--scan (current-buffer))
+    (pcase-let* ((`(,looked ,edited) vigil--order)
+                 (mark (lambda (call) (vigil-call-annotation call)))
+                 (after (lambda (call)
+                          (overlay-get (cooked-annotation-overlay (funcall mark call))
+                                       'after-string))))
+      (should (eq (cooked-annotation-face (funcall mark looked)) 'vigil-mark-read))
+      (should (eq (cooked-annotation-face (funcall mark edited)) 'vigil-mark-edit))
+      ;; Nothing is known of the context: nothing is said.
+      (should-not (funcall after looked))
+      (setf (vigil-call-context looked) 55400)
+      (vigil--mark-dress-all)
+      ;; A gauge in the right fringe, which takes no room of the line's: of a
+      ;; context of 200k, 55k is two levels of eight.
+      (should (equal (substring-no-properties (funcall after looked)) " "))
+      (should (equal (get-text-property 0 'display (funcall after looked))
+                     '(right-fringe vigil-context-2 vigil-mark-context-size)))
+      (should (string-match-p "\\`Bash: .*\n55k of context when it was made\\'"
+                              (overlay-get (cooked-annotation-overlay (funcall mark looked))
+                                           'help-echo)))
+      (should-not (funcall after edited))
+      ;; Nearly full, it says so; and it is never more than full.
+      (setf (vigil-call-context looked) 190000)
+      (vigil--mark-dress-all)
+      (should (equal (get-text-property 0 'display (funcall after looked))
+                     '(right-fringe vigil-context-8 vigil-mark-context-full)))
+      (should (= (vigil--mark-level 900000) 8))
+      (should (= (vigil--mark-level 300) 1))
+      (should (= (vigil--mark-level 0) 0))
+      (let ((vigil-context-window 1000000))
+        (should (= (vigil--mark-level 190000) 2)))
+      ;; And none of it where it is not wanted.
+      (let ((vigil-mark-context nil))
+        (vigil--mark-dress-all)
+        (should-not (funcall after looked)))
+      (let ((vigil-mark-kinds nil))
+        (should-not (vigil--mark-face looked))))
+    ;; What each kind of call is.
+    (cl-flet ((kind (name input)
+                (vigil--mark-kind (vigil-call--make :name name :input input))))
+      (should (eq (kind "Bash" '((command . "grep -rn TODO src"))) 'read))
+      (should (eq (kind "Bash" '((command . "echo x > out.txt"))) 'edit))
+      (should (eq (kind "Bash" '((command . "make test"))) 'command))
+      (should (eq (kind "Read" '((file_path . "/a/b.el"))) 'read))
+      (should (eq (kind "Write" '((file_path . "/a/b.el"))) 'edit))
+      (should (eq (kind "WebFetch" '((url . "https://example.com"))) 'outside))
+      (should (eq (kind "TodoWrite" '((todos . []))) 'other)))
+    ;; A run of calls on one line is what most of it was; of equals, what
+    ;; did most.
+    (cl-flet ((call (command) (vigil-call--make :name "Bash" :input `((command . ,command)))))
+      (should (eq (vigil--mark-face (list (call "ls") (call "cat a") (call "make")))
+                  'vigil-mark-read))
+      (should (eq (vigil--mark-face (list (call "ls") (call "make")))
+                  'vigil-mark-command)))))
+
 (ert-deftest vigil-leaves-unfound-and-running-calls-unmarked ()
   "A call whose words are nowhere, or that has not finished, is listed and not
 marked."

@@ -22,10 +22,12 @@
 ;;   b  Build      its prompts and the repository's commits in the order
 ;;                 they happened, each commit with what it added to the
 ;;                 changelog
+;;   x  Context    what its agent's context is made of, what each prompt
+;;                 added to it, and the biggest things in it
 ;;
 ;; `?' shows these and the rest of vigil in a menu: the session's review,
-;; context, turns, graph and focus, and what is not of one session, the
-;; running commands, the repository's changes and the archive.
+;; context entry by entry, turns, graph and focus, and what is not of one
+;; session, the running commands, the repository's changes and the archive.
 ;;
 ;; It reads a session's reports by its name (vigil-survey.el), so it needs
 ;; no agent's buffer: a session that is not open in this Emacs is shown as
@@ -197,11 +199,11 @@ In the changes view, while following, going to what last changed."
   (or (vigil-status--session-at-hand)
       (user-error "No session here: M-x vigil chooses one")))
 
-(defun vigil-status--show (view &optional turn)
+(defun vigil-status--show (view &optional turn call)
   "Show VIEW of this session; at the turn of index TURN, where one is named.
-With the detail and no turn named, at the first line of the view there is
-something to see of: the last prompt, command or commit, the file last
-written."
+Or at the call of id CALL, where that is named and VIEW lists it.  With the
+detail and neither named, at the first line of the view there is something
+to see of: the last prompt, command or commit, the file last written."
   (unless (derived-mode-p 'vigil-status-mode)
     (vigil (vigil-status--session-here)))
   (setq vigil-status--view view)
@@ -211,8 +213,25 @@ written."
   (vigil-status--render)
   (goto-char (point-min))
   (cond
-   ((when-let* ((found (and turn (text-property-any (point-min) (point-max)
-                                                    'vigil-status-turn turn))))
+   ((when-let* ((found (and call (text-property-any (point-min) (point-max)
+                                                    'vigil-status-call call))))
+      (goto-char found)
+      t))
+   ((when-let* ((found (and turn
+                            ;; The turn's own line, before any line under
+                            ;; another that is only of it.
+                            (or (let ((at (point-min)) own)
+                                  (while (and (not own)
+                                              (setq at (text-property-any
+                                                        at (point-max)
+                                                        'vigil-status-turn turn)))
+                                    (if (get-text-property at 'vigil-status-heading)
+                                        (setq own at)
+                                      (setq at (next-single-property-change
+                                                at 'vigil-status-turn nil (point-max)))))
+                                  own)
+                                (text-property-any (point-min) (point-max)
+                                                   'vigil-status-turn turn)))))
       (goto-char found)
       (vigil-ui-fold-open-line)
       t))
@@ -239,9 +258,25 @@ written."
   (vigil-status--show 'answers (get-text-property (point) 'vigil-status-turn)))
 
 (defun vigil-status-show-commands ()
-  "Show every command the session ran, when, and for how long."
+  "Show every command the session ran, when, and for how long.
+At the command at point, where point is on one in another view: one that
+only looked is listed for it, with the others that did."
   (interactive)
-  (vigil-status--show 'commands))
+  (let* ((id (get-text-property (point) 'vigil-status-call))
+         (call (and id (cl-some (lambda (turn)
+                                  (cl-find id (plist-get turn :calls)
+                                           :key #'vigil-survey-step-id :test #'equal))
+                                vigil-status--turns))))
+    (when (and call
+               (eq (vigil-survey-step-kind call) 'command)
+               (eq (vigil-status--kind call) 'look))
+      (setq vigil-status--looks t))
+    (vigil-status--show 'commands nil id)))
+
+(defun vigil-status-show-programs ()
+  "Show what the session's commands used: each program, how often, for how long."
+  (interactive)
+  (vigil-status--show 'programs))
 
 (defun vigil-status-show-subagents ()
   "Show the session's subagents: what each was asked, did, and reported."
@@ -253,6 +288,11 @@ written."
   (interactive)
   (vigil-status--show 'changes)
   (when vigil-status--follow (vigil-status--follow-latest)))
+
+(defun vigil-status-show-context ()
+  "Show what the session's agent's context is made of, and how it grew."
+  (interactive)
+  (vigil-status--show 'context (get-text-property (point) 'vigil-status-turn)))
 
 (defun vigil-status-show-build ()
   "Show the session's prompts and the repository's commits, in order."
@@ -294,10 +334,12 @@ written."
   (vigil-status--show 'commands))
 
 (defun vigil-status-by-duration ()
-  "List the commands longest first, or as they ran."
+  "List the commands longest first, or as they ran.
+In the list of programs: the one whose commands took longest first, or the
+most used."
   (interactive)
   (setq vigil-status--by-duration (not vigil-status--by-duration))
-  (vigil-status--show 'commands))
+  (vigil-status--show (if (eq vigil-status--view 'programs) 'programs 'commands)))
 
 ;;;; What is at point
 
@@ -320,14 +362,28 @@ written."
     (funcall action (concat vigil-status--session "/" id))))
 
 (defun vigil-status-act ()
-  "Open what is at point: a call, a commit, or a prompt and what it led to."
+  "Open what is at point: a call, a commit, or a prompt and what it led to.
+In the context, a sector and what is of it, or the file a line names."
   (interactive)
   (let ((commit (get-text-property (point) 'vigil-status-commit))
         (turn (get-text-property (point) 'vigil-status-turn))
-        (subagent (get-text-property (point) 'vigil-status-subagent)))
+        (subagent (get-text-property (point) 'vigil-status-subagent))
+        (sector (get-text-property (point) 'vigil-status-sector))
+        (program (get-text-property (point) 'vigil-status-program)))
     (cond
      ((get-text-property (point) 'vigil-status-call)
       (vigil-status--call #'vigil-embark-inspect))
+     ;; A program's line is the commands that used it: under it, or beside.
+     ((and program (vigil-ui-fold-here)) (vigil-ui-fold-toggle))
+     ((and program vigil-status--detail (derived-mode-p 'vigil-status-mode))
+      (vigil-status--detail-select))
+     ;; A sector's line is what is of it: under it, or beside.
+     ((and sector (vigil-ui-fold-here)) (vigil-ui-fold-toggle))
+     ((and sector vigil-status--detail (derived-mode-p 'vigil-status-mode))
+      (vigil-status--detail-select))
+     ;; A file a call read or wrote, with no call on its line: the file.
+     ((get-text-property (point) 'vigil-status-path)
+      (vigil-status--visit (get-text-property (point) 'vigil-status-path)))
      ;; A subagent's line is what it did: under it, or beside.
      ((and subagent (vigil-ui-fold-here)) (vigil-ui-fold-toggle))
      ((and subagent vigil-status--detail (derived-mode-p 'vigil-status-mode))
@@ -353,7 +409,7 @@ written."
      ((and turn (vigil-ui-fold-here)) (vigil-ui-fold-toggle))
      ;; What is beside is what there is to open: go there.
      ((and turn vigil-status--detail (derived-mode-p 'vigil-status-mode)
-           (memq vigil-status--view '(prompts answers build)))
+           (memq vigil-status--view '(prompts answers build context)))
       (vigil-status--detail-select))
      (turn (vigil-status--show 'prompts turn))
      (t (user-error "Nothing to open here")))))
@@ -361,7 +417,9 @@ written."
 (defun vigil-status-visit ()
   "Visit the file at point, at the line of it that point is on."
   (interactive)
-  (if-let* ((file (get-text-property (point) 'vigil-status-file)))
+  (if-let* ((file (or (get-text-property (point) 'vigil-status-file)
+                      ;; The file a call in the context read or wrote.
+                      (get-text-property (point) 'vigil-status-path))))
       (vigil-status--visit file (get-text-property (point) 'vigil-status-line))
     (vigil-status-goto)))
 
@@ -452,7 +510,7 @@ written."
     (call-interactively command)))
 
 (defun vigil-status-context ()
-  "Show everything that has entered this session's agent's context."
+  "Show everything that has entered this session's agent's context, entry by entry."
   (interactive)
   (vigil-status--in-agent #'vigil-context))
 
@@ -545,7 +603,7 @@ file says."
     (pcase (car (read-multiple-choice
                  (format "The conversation there is %s.  Carry "
                          (if tokens
-                             (format "about %dk tokens" (round tokens 1000))
+                             (format "about %s tokens" (vigil-tokens-said tokens))
                            (vigil-ui-plural (length (plist-get point :said)) "turn")))
                  '((?w "the whole of it" "Every message up to the point, as it was said.")
                    (?s "a summary" "Summarized by the agent as the fork is made: lighter from then on.")
@@ -603,15 +661,17 @@ nothing of the question."
     ("P" "Prompts, and what each led to" vigil-status-show-prompts)
     ("a" "Answers alone" vigil-status-show-answers)
     ("c" "Commands, and how long" vigil-status-show-commands)
+    ("m" "Programs they ran, and how often" vigil-status-show-programs)
     ("u" "Subagents, and what each did" vigil-status-show-subagents)
     ("l" "Changes: what is changing now" vigil-status-show-changes)
     ("b" "Build: prompts and commits" vigil-status-show-build)
+    ("x" "Context: of what, and how it grew" vigil-status-show-context)
     ("v" "Beside the list, or under its lines" vigil-status-toggle-detail)
     ("K" "Fork from the prompt at point" vigil-status-fork)
     ("Q" "Ask aside, after the reply at point" vigil-status-ask)]
    ["Elsewhere"
     ("r" "Review what it built" vigil-status-review)
-    ("x" "Context" vigil-status-context)
+    ("X" "Context, entry by entry" vigil-status-context)
     ("t" "A turn, call by call" vigil-status-turn)
     ("G" "Graph of its turns" vigil-status-graph)
     ("f" "Focus its conversation" vigil-status-focus)
@@ -633,9 +693,11 @@ nothing of the question."
 (define-key vigil-status-mode-map (kbd "P") #'vigil-status-show-prompts)
 (define-key vigil-status-mode-map (kbd "a") #'vigil-status-show-answers)
 (define-key vigil-status-mode-map (kbd "c") #'vigil-status-show-commands)
+(define-key vigil-status-mode-map (kbd "m") #'vigil-status-show-programs)
 (define-key vigil-status-mode-map (kbd "u") #'vigil-status-show-subagents)
 (define-key vigil-status-mode-map (kbd "l") #'vigil-status-show-changes)
 (define-key vigil-status-mode-map (kbd "b") #'vigil-status-show-build)
+(define-key vigil-status-mode-map (kbd "x") #'vigil-status-show-context)
 
 ;; What is at point.
 (define-key vigil-status-mode-map (kbd "RET") #'vigil-status-act)
@@ -660,7 +722,7 @@ nothing of the question."
 
 ;; The rest of vigil.
 (define-key vigil-status-mode-map (kbd "r") #'vigil-status-review)
-(define-key vigil-status-mode-map (kbd "x") #'vigil-status-context)
+(define-key vigil-status-mode-map (kbd "X") #'vigil-status-context)
 (define-key vigil-status-mode-map (kbd "t") #'vigil-status-turn)
 (define-key vigil-status-mode-map (kbd "G") #'vigil-status-graph)
 (define-key vigil-status-mode-map (kbd "f") #'vigil-status-focus)
@@ -680,8 +742,8 @@ nothing of the question."
 \\<vigil-status-mode-map>Its views: \\[vigil-status-show-status] its status, \\[vigil-status-show-prompts] its prompts and what each led to,
 \\[vigil-status-show-answers] its replies alone, \\[vigil-status-show-commands] its commands and how long they took,
 \\[vigil-status-show-subagents] its subagents and what each did, \\[vigil-status-show-changes] what is changing now, \\[vigil-status-show-build] its
-prompts among the repository's commits.  \\[vigil-menu] shows these and the rest of
-vigil in a menu.
+prompts among the repository's commits, \\[vigil-status-show-context] what its context is made of.
+\\[vigil-menu] shows these and the rest of vigil in a menu.
 
 \\[vigil-status-act] opens what is at point: a call, a commit, a prompt.  \\[vigil-ui-fold-toggle] folds and
 unfolds, \\[vigil-status-copy] copies the prompt or reply at point, \\[vigil-status-diff] shows what changed

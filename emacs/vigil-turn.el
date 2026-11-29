@@ -136,7 +136,7 @@ Nil where it has neither yet."
                               "")
                             (vigil--took call)
                             (let ((tokens (vigil--context call agent)))
-                              (if tokens (vigil--tokens tokens) ""))
+                              (if tokens (vigil-tokens-said tokens) ""))
                             (vigil-turn--status call)
                             (concat (if (vigil-call-agent call) "  ↳ " "")
                                     (vigil-call-name call))

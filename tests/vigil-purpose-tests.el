@@ -149,5 +149,38 @@
             (should-not (assoc "cat" programs))))
       (delete-directory directory t))))
 
+(ert-deftest vigil-purpose-names-what-a-command-uses ()
+  "The programs a command runs, each once: what a wrapper runs, the module
+`python -m' runs and the script an interpreter is given among them; the
+shell's own words, and what is quoted or in a heredoc, not."
+  (pcase-dolist (`(,command . ,uses)
+                 '(("git status && git diff --stat | head -5" "git" "head")
+                   ("timeout 60 emacs -Q --batch -l x.el 2>&1 | tail -3"
+                    "timeout" "emacs" "tail")
+                   ("cd /x && FOO=1 python3 tools/gen.py --out a" "python3" "tools/gen.py")
+                   ("python3 -m pytest -x tests" "python3" "pytest")
+                   ("uv run pytest -q" "uv" "pytest")
+                   ("npx tsc --noEmit" "npx" "tsc")
+                   ;; Named by where it is in the project, that; on the machine, its name.
+                   ("bin/vigil doctor; ./run.sh" "bin/vigil" "run.sh")
+                   ("/usr/bin/env bash -c 'echo hi; rm x'" "env" "bash")
+                   ("for f in a b; do sed -n 1p $f; done" "sed")
+                   ("if [ -f x ]; then make test; fi" "make")
+                   ("find . -name '*.el' | xargs -n1 grep -l foo" "find" "xargs" "grep")
+                   ("cat > /tmp/x.el <<'EOF'\n(shell-command \"git\")\nEOF\nemacs --batch -l /tmp/x.el"
+                    "cat" "emacs")
+                   ("x=$(ls | wc -l); echo $x" "ls" "wc")
+                   ("bats tests > out.txt 2>&1" "bats")
+                   ("cd /x && echo done")))
+    (ert-info (command)
+      (should (equal (vigil-purpose-uses command) uses))))
+  ;; What leads: of programs joined by pipes, the first.
+  (should (equal (vigil-purpose-uses "timeout 60 make test 2>&1 | grep -v ok | tail -3" t)
+                 '("timeout" "make")))
+  (should (equal (vigil-purpose-uses "git status && ls | wc -l || true; grep -rn x ." t)
+                 '("git" "ls" "grep")))
+  (should (equal (vigil-purpose-uses "perl -I vendor/lib -e 1") '("perl")))
+  (should-not (vigil-purpose-uses nil)))
+
 (provide 'vigil-purpose-tests)
 ;;; vigil-purpose-tests.el ends here

@@ -5,11 +5,12 @@
 # hook' is such a hook: it writes the report, as Claude Code wrote it, to files
 # under $VIGIL_DATA_DIR, and does nothing else.  emacs/vigil.el reads them.
 #
-# Nothing here opens a connection: no report, and nothing about a session,
-# leaves this machine.  What is kept is readable by its owner only.
+# No report, and nothing about a session, leaves this machine; and nothing
+# here opens a connection but `vigil grammars', which fetches grammars.  What is kept is readable by its owner only.
 #
 #   vigil setup                   put everything below in place at once
 #   vigil doctor                  say what is in place, and what is not
+#   vigil grammars                build the grammars Emacs highlights files by
 #   vigil hook                    a hook's event on standard input -> the records
 #   vigil install-hooks           put the hook in Claude Code's settings
 #   vigil uninstall-hooks         take it out again
@@ -59,7 +60,7 @@ umask 077
 : "${VIGIL_PROMPT_HISTORY:=$VIGIL_DATA_DIR/prompts.jsonl}"
 : "${VIGIL_PROMPT_HISTORY_MAX:=5000}"
 # The version, as CHANGELOG.md and emacs/vigil.el say it.
-VIGIL_VERSION=0.10.0
+VIGIL_VERSION=0.11.0
 # Every event, kept for good.  VIGIL_ARCHIVE=0 turns it off; VIGIL_ARCHIVE_ALL=1
 # also keeps sessions that are not in a hosted session.
 : "${VIGIL_ARCHIVE_DIR:=$VIGIL_DATA_DIR/archive}"
@@ -88,6 +89,7 @@ usage: vigil setup [--shell] [--settings FILE] [--dry-run]
        vigil snapshots on|off|status [--settings FILE] [--dry-run]
        vigil snapshots forget [DIR]
        vigil snapshot [--now [DIR]]
+       vigil grammars
        vigil version
 
 Keeps what Claude Code's hooks report, or pi's extension, under $VIGIL_DATA_DIR
@@ -1224,9 +1226,32 @@ PYEOF
   echo
   echo "Emacs  (not looked at from here)"
   echo "  (require 'vigil) (vigil-setup), with cooked and $(dirname "$here")/emacs on the load-path"
+  local grammars="${XDG_DATA_HOME:-$HOME/.local/share}/vigil/grammars"
+  n=$(find "$grammars" -maxdepth 1 -name 'libtree-sitter-*' 2>/dev/null | wc -l | tr -d ' ')
+  if [ "$n" -gt 0 ]; then
+    _vigil_said "$n" "grammars to highlight files by" "vigil grammars says which, and builds any missing"
+  else
+    _vigil_said none "grammars: Rust, TypeScript, Go, YAML are shown plain" "vigil grammars"
+  fi
   echo
   echo "An agent that is already running keeps the hooks it started with: restart it."
   unset -f _vigil_said _vigil_look_for
+}
+
+# grammars
+#
+# Build the tree-sitter grammars Emacs highlights some files by -- Rust,
+# TypeScript, Go, YAML, Markdown and the rest of `vigil-grammars' -- those
+# that are missing, and say which are there.  Emacs builds them, from the
+# sources it names itself, into the directory emacs/vigil-grammars.el keeps
+# them in: cloned with git and compiled, once.  This reaches the network;
+# nothing else here does.
+vigil_grammars() {
+  local here
+  here=$(_vigil_here) || return 1
+  command -v emacs >/dev/null 2>&1 || { echo "vigil: no emacs on the path" >&2; return 1; }
+  emacs -Q --batch -L "$(dirname "$here")/emacs" -l vigil-grammars \
+    -f vigil-grammars-batch 2> >(grep -v '^$' | grep -E '^(Building|Warning)' | cut -c1-200 >&2)
 }
 
 # setup [--shell] [--settings FILE] [--dry-run]
@@ -1283,6 +1308,7 @@ case "${1:-}" in
   snapshots)       shift; vigil_snapshots "$@" ;;
   setup)           shift; vigil_setup "$@" ;;
   doctor)          shift; vigil_doctor "$@" ;;
+  grammars)        vigil_grammars ;;
   version|--version) echo "vigil $VIGIL_VERSION" ;;
   -h|--help|help)  vigil_usage ;;
   *)               vigil_usage >&2; exit 1 ;;

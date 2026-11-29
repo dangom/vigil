@@ -12,6 +12,71 @@ The version is in three places, kept the same: here, `VIGIL_VERSION` in `bin/vig
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-11-29
+
+### Added
+
+- `M-x vigil` has a view of the agent's context, `x`: how big it is now and of what
+  sectors, as a bar and a line each (the system's, your prompts, replies, thinking, what
+  was read, written, run, what came from outside, subagents, what the harness put in,
+  and what a summary left); what each prompt added to it, the last first, with where the
+  conversation was summarized; and the biggest things in it. Beside the list, the prompt
+  at point is what it added. The status view says how big the context is.
+- A sector of the context opens into what is of it, beside the list or under its line:
+  the files it read or wrote, each with how much it came to, how many times, under which
+  prompts and when, whether a tool read it or a command that only looked named it; then
+  each thing, the biggest first. From a line there, `RET` opens the call or the file,
+  `o` visits the file, `c` goes to the call in the list of commands and `P` to its
+  prompt.
+- `vigil-tokens.el`: the ledger of a conversation, read from Claude Code's transcript.
+  The context of each request and what the model wrote are the transcript's counts;
+  what came in between is shared out by its length. `vigil-tokens-ledger`,
+  `vigil-tokens-items`, `vigil-tokens-by-sector`, `vigil-tokens-by-prompt`,
+  `vigil-tokens-context-at`, and the options `vigil-tokens-documents` and
+  `vigil-status-context-biggest`.
+- In `M-x vigil-context`, each call says how many tokens of the context it came to, and
+  the top of the buffer how big the context is now and of what.
+- The context view says what a thing has carried, beside how big it is: its size, once
+  for every request made while it was in the context, which is what it cost to keep. A
+  column in the lists of things and of files, a line at the top for all of it, and for
+  the call beside the list how many requests have read it since.
+  `vigil-tokens-reads`, `vigil-tokens-carried`.
+- `M-x vigil` has a view of what the commands used, `m`: each program they ran, and each
+  script one was given, with how many commands it was in, how long the ones it led took
+  and how much of all the time that is, how long all of them took, on average and at
+  most, how many failed, and where it is; the most used first, or with `D` the one that
+  led for longest. The commands that used it are beside the list or under its line.
+  Under them, the agent's own tools, counted the same way. `vigil-purpose-uses`.
+- `vigil grammars`, and `M-x vigil-grammars-install`: build the tree-sitter grammars
+  Emacs highlights Rust, TypeScript, Go, YAML, Dockerfiles, CMake and Markdown by, those
+  that are missing, once, into `~/.local/share/vigil/grammars`, from the sources Emacs
+  names. `vigil-grammars.el`, with the options `vigil-grammars` and
+  `vigil-grammars-directory`; `vigil doctor` says how many are there.
+- What a command printed is highlighted as the file it is, where the command only
+  printed one file or lines of it: `cat`, `head`, `tail`, `sed -n '10,40p'`.
+
+- The Perl in a command is laid out. A program that is nothing but substitutions, as an
+  agent's edit of a file is, shows what each replaces and with what on lines of their
+  own, broken where the text has a `\n`; any other is laid out by perltidy, where it is
+  installed (`vigil-command-perltidy`).
+
+### Changed
+
+- A file that was read is highlighted by a tree-sitter mode where its grammar is there,
+  by the `#!` line it begins with where its name says nothing, and as Markdown by
+  `markdown-ts-mode` where no other mode is installed (`vigil-command-file-modes`).
+  Highlighting never asks whether to install a grammar.
+- The Perl in a command, and a Perl file a command names or writes, is highlighted by
+  `cperl-mode`: inside its regular expressions too, each of which `perl-mode` showed as
+  one string.
+- In `M-x vigil`, `x` is the context view; `X` opens `M-x vigil-context`, the context
+  entry by entry, which `x` opened before.
+- `c` on a call's line in any view of `M-x vigil` lists the commands at that command.
+  A view shown at a prompt is at the prompt's own line.
+- The context a call was made in is read from the same ledger. The transcript is read
+  once and nothing of it is kept, where a copy of it was held for as long as its agent's
+  buffer; `vigil-transcript-limit` is as it was.
+
 ## [0.10.0] - 2026-11-25
 
 ### Added
@@ -314,7 +379,8 @@ Everything before versions were kept, from 2026-11-15 on.
 - `vigil setup`, which puts everything in place with one command, and `vigil doctor`,
   which says what is in place.
 
-[Unreleased]: https://github.com/dangom/vigil/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/dangom/vigil/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/dangom/vigil/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/dangom/vigil/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/dangom/vigil/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/dangom/vigil/compare/v0.7.0...v0.8.0

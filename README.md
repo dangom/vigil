@@ -28,9 +28,9 @@ There are two parts:
 - bash and Python 3 for the hook. `jq` and `bats` are needed only for the tests, and
   Node.js 24 or later for the tests of pi's extension (they are skipped without it).
 - git and perl for snapshots (see below); without perl none are taken.
-- Optionally, [shfmt](https://github.com/mvdan/sh), [ruff](https://github.com/astral-sh/ruff)
-  and [prettier](https://prettier.io), to lay out the commands an agent ran (see below). Without them, commands are shown as
-  given.
+- Optionally, [shfmt](https://github.com/mvdan/sh), [ruff](https://github.com/astral-sh/ruff),
+  [prettier](https://prettier.io) and [perltidy](https://perltidy.sourceforge.net), to lay
+  out the commands an agent ran (see below). Without them, commands are shown as given.
 
 vigil does not need to know what started the agent. A `claude` you typed into a hosted
 shell is watched the same way as one started by a session manager. The two halves find
@@ -68,6 +68,7 @@ ln -s "$PWD/bin/vigil" ~/.local/bin/vigil
 vigil setup --dry-run   # show what would change
 vigil setup             # the record hook, snapshots, and pi's extension if pi is here
 vigil doctor            # what is in place, and the command for each thing that is not
+vigil grammars          # optional: build the grammars Rust, TypeScript, Go… are highlighted by
 ```
 
 Then, in Emacs, with cooked and this repository's `emacs/` on the `load-path`:
@@ -216,9 +217,11 @@ tab line above it, each with its key, the one showing marked:
 | `P` | Prompts | Each prompt on one line, the last first: when, how long, its turn as a timeline, and in a wide window how many calls, files and lines. The prompt at point is shown in full: its text, every call it led to (when, counted from the prompt; how long; what kind; what), and the reply. So a prompt is read with what came before and after it. |
 | `a` | Answers | The replies alone, each under the prompt it answers. |
 | `c` | Commands | Every command the session ran: under which prompt, when, how long it took, what it did (ran, or wrote: changed files), and whether it failed. Those that only looked are counted and left out; `L` lists them. `D` lists the longest first. |
+| `m` | Programs | What the commands ran: each program, in how many commands and for how long, the most used first: see [What the commands used](#what-the-commands-used). |
 | `u` | Subagents | Each subagent on one line, the last first: under which prompt it was launched, when, how long it was at work, what kind it is, how many calls it made, how many files it wrote, and what it was asked. The one at point is shown in full: see [A subagent's thread](#a-subagents-thread). |
 | `l` | Changes | The files changing now, and what is changing in each: see below. |
 | `b` | Build | The prompts and the repository's commits by when they happened, the last first. A prompt says how many files changed after it; a commit says its branches and tags, and which versions it added to `CHANGELOG.md` (`vigil-status-changelog`). |
+| `x` | Context | What the agent's context is made of now, what each prompt added to it, and the biggest things in it: see [What the context is made of](#what-the-context-is-made-of). |
 
 #### Keys
 
@@ -241,7 +244,7 @@ How a view is looked at:
 | `F` | In Changes: follow the last change, or stay put. |
 | `T` | In Changes: count from the last prompt, or from the session's beginning. |
 | `L` | In Commands: list the commands that only looked, or leave them out. |
-| `D` | In Commands: the longest first, or the last first. |
+| `D` | In Commands: the longest first, or the last first. In Programs: the one that led for longest first, or the most used. |
 | `g` | Read the session again. |
 | `q` | Leave, closing the window beside. |
 
@@ -251,7 +254,7 @@ without it:
 | Key | Goes to |
 |---|---|
 | `r` | [What the session built](#what-a-session-built-m-x-vigil-review) |
-| `x` | [Its context](#m-x-vigil-context) |
+| `X` | [Its context, entry by entry](#m-x-vigil-context) |
 | `t` | [A turn, call by call](#a-turn-call-by-call) |
 | `G` | [Its turns as a graph](#m-x-vigil-graph) |
 | `f` | [Focus](#focus) in its conversation |
@@ -273,6 +276,8 @@ point led to is shown in full in a second window, which follows as you move:
 |---|---|
 | a prompt | its timeline, the prompt in full, each call it led to, the reply, and the files that changed after it |
 | a prompt, in Answers | the reply alone |
+| a sector, in Context | the files it read or wrote, each with when and under which prompts, and each thing of it, the biggest first |
+| a prompt, in Context | what it added to the context: of which sectors, and each thing, the biggest first |
 | a command, in Commands | the command, which prompt it was for, when in the turn, how long |
 | a subagent, in Subagents | its timeline, what it was asked in full, each call it made, the files it wrote, and what it reported |
 | a file | its diff |
@@ -314,6 +319,159 @@ In a timeline an edit takes no time worth a character, so it is drawn where it w
 if nothing else took that share of the turn. A subagent's own calls are not drawn, only
 the call that launched it, for as long as the subagent was at work: one that is not
 waited for is launched in an instant and works on beside its agent.
+
+#### What the commands used
+
+`m` lists the programs the session's commands ran, the most used first: what the work
+leaned on, and so what would be worth making faster.
+
+```
+Programs  34, in 157 commands that took 13m56s in all
+Order     the most used first   D changes it
+
+  Uses    Led  Share   Took   Mean  Longest  Failed  Program  Where
+   105  2m55s    21%  8m41s   5.0s    1m26s          grep     /usr/bin/grep
+    95                5m31s   3.6s    1m26s          head     /usr/bin/head
+    76  9m48s    70%  9m48s   7.7s    2m01s          emacs    /opt/homebrew/bin/emacs
+    46  3m14s    23%  3m14s   4.2s      55s          python3  /usr/bin/python3
+     7  5m21s    38%  5m21s    46s    1m26s          bats     /opt/homebrew/bin/bats
+```
+
+A program is counted once for each command it was in, however many times the command ran
+it. Named too are the program a wrapper runs (`timeout 60 emacs`, `uv run pytest`: both),
+the module `python -m` runs, and the script an interpreter is given (`python3
+tools/gen.py`: both); a program named by a path of the project's is named that way
+(`bin/vigil`). The shell's own words are left out, and what is quoted or in a heredoc is
+not looked into.
+
+Nothing says which program of a command its time went to. Took is the time of every
+command a program was in. Led is the time of those it led: where it was not only given
+another's output, as `grep` and `tail` are in `emacs … | grep x | tail`. So a filter at
+the end of slow commands has a long Took and little Led, and what leads for long is what
+the time went to, as far as the words tell. Share is Led as a part of all the commands'
+time; commands of several programs are counted for each, so the shares come to more than
+the whole. `D` puts the one that led for longest first. A command still running counts
+for as long as it has run.
+
+Where is where the program is now: on the path, or a file of the repository. The
+commands that used it are beside the list as point comes to its line, or under it
+(`RET`, `TAB`), the longest first, with what else those commands used; `RET` on one
+opens it and `c` goes to it in the list of commands. Under the programs are the agent's
+own tools, every call counted the same way.
+
+#### What the context is made of
+
+`x` shows the agent's context: how big it is, of what, and how it got there.
+
+```
+Context  366k tokens now
+Summarized  at 18:27, from 622k to 32k
+
+  ═════▞▞▐▐▐┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░▓▓▓▓▓▓▓▓▓▓▓████████████████▒▒▒▒▒▚▄▄▄▄
+
+     Sector        Tokens  Share  What
+  ░  Read            118k    32%  files read and searched, and commands that only looked
+  █  Commands         92k    25%  every other command, and what it printed
+  ┄  Thinking         48k    13%  what the agent thought
+  ▓  Written          35k    10%  edits and files written
+  ▒  From outside     18k     5%  the web, other services, documents
+  ═  System           17k     5%  the system prompt, the tools, CLAUDE.md and memory
+  ▄  Harness          15k     4%  reminders, skills, hooks: what Claude Code put in
+  ▐  Replies          11k     3%  what the agent said
+  ▞  Summary           6k     2%  what summarizing the conversation left of it
+  ▚  Subagents         5k     1%  what subagents were asked, and what they reported
+  ▌  Prompts          603    <1%  what you said
+
+By prompt  what each added, the last first
+   #  When   Context  Added  Of what                   Prompt
+  45  21:40     366k    +2k  ▐█                        cool. Yes, we need to deal with pi later…
+  44  21:02     363k   +55k  ┄┄░░░▓▓████               yes that makes sense. Now, we should wor…
+  30  18:31     155k  +101k  ┄┄░░░░░░░░░░░░░░█████████ yes absolutely.
+  28  18:29      41k   +16k  ▞▞░█▚                     how we doing sub-agent wise? Maybe we sh…
+      summarized at 18:27, from 622k to 32k
+  27  18:20     622k    +5k  ┄█                        if would be nice if that were to close t…
+
+The biggest in it now  20 of 302
+  Tokens  Carried     Sector         #  When   What
+     19k     2.1M  ░  Read          30  18:33  Read vigil-status-views.el
+     17k     9.4M  ═  System                   What every request begins with
+     15k     780k  ▒  From outside  37  19:50  WebFetch https://code.claude.com/docs/en/headless.md
+     13k     390k  ▓  Written       41  20:31  Write vigil-fork.el
+```
+
+The bar is the context now, each sector as much of it as it is of the whole, and under
+it a line a sector, the biggest first. A call is one thing, what it was given together
+with what it gave back, and is of the sector its tool is of: a command that only looked
+(`cat`, `grep`, `git log`: `vigil-purpose-looking-programs`) is a read, as it is in a
+timeline; a file read whose name is a document's (`vigil-tokens-documents`: a PDF, say)
+is from outside, as are the web and every tool of another service. Thinking is in the
+context too: what the agent thought stays, and is read again by every request after.
+
+Under that is each prompt, the last first: the context its last request read, how much
+came in under it, and that as a bar, as long as it was big among the prompts. Where the
+conversation was summarized is a line between two prompts. What it held before is out
+of the context then, and what the summary left in is a sector of its own. Beside the
+list, the prompt at point is what it added: its sectors, and each thing, the biggest
+first, with what has since been summarized away said to be.
+
+Last come the biggest things in the context now (`vigil-status-context-biggest`, 20).
+
+Beside how big a thing is, is what it has carried: its size, once for every request made
+while it was in the context. A request reads the whole context again, so a file of 10k
+tokens read fifty requests ago has been 500k tokens of reading, and the same file read
+just now 10k: what a read costs is how big it is, times how long it stays. The top of
+the view says what every request read, all together; a file's line, what its reads
+carried between them; and a call beside the list, how many requests have read it since.
+Like the sizes, it is reckoned: by the size a thing has now.
+
+A sector opens into what is of it: beside the list as point comes to its line, or under
+the line with `TAB`. Where its calls name files, as what was read and written does, the
+files come first, each on a line: what it came to in all, how many times it was read,
+under which prompts, and when.
+
+```
+ ░ Read   115k tokens   41% of the context   31 things
+
+By file: 35 files, the one that came to most first
+  Tokens  Times  Prompts  When                        File
+     13k      6  1, 2, 3  17:05, 11:32, 11:34, and 3 more  emacs/vigil.el
+     11k      4  3, 4     11:36, 11:36, 11:40, and 1 more  emacs/vigil-status-views.el
+      9k      1  3        11:36                            emacs/vigil-ui.el
+Each: 31 things, the biggest first
+  Tokens     Sector  #  When   What
+     12k  ░  Read    3  11:36  Bash Read the status buffer's commentary and outline its modules
+      9k  ░  Read    3  11:36  Bash Read the shared UI module
+```
+
+A file is one however it was named: by the tool that read it, whole, or among the words
+of a command that only looked (`sed -n 1,60p emacs/vigil.el`). A command that names
+several files is counted equally among them, since which of them it printed most of is
+not known; a pattern (`emacs/*.el`) is a name of its own. Then comes each thing of the
+sector, the biggest first, with the prompt it came in under and when.
+
+From a line there:
+
+| Key | Goes to |
+|---|---|
+| `RET` | the call, in vigil's frame; on a file's line, the file |
+| `o` | the file a call read or wrote, where it names one; else the call's line in the conversation |
+| `c` | the call in the list of commands, where it is a command: one that only looked is listed for it |
+| `P` | the prompt it came in under, and what that led to |
+| `x` | back, at that prompt's line |
+
+What is counted, and what is reckoned. Claude Code's transcript says, with each thing
+the model said, how many tokens its request read and how many it wrote, thinking apart:
+those are counts. What came in between two requests (what calls gave back, a prompt,
+what the harness put in) is in all what the context grew by, less what the model wrote;
+that is shared out among the things that came in by their length. So the sizes together
+are the count, and each one's share of a step is reckoned. What the first request read,
+less the prompt it was given, is the system's: the system prompt, the tools, CLAUDE.md
+and memory, which no line of the transcript holds.
+
+It needs the conversation's file, which the report of each prompt names, and reads it
+once: later, only what was written since. A subagent's context is its own, and only
+what it was asked and what it reported are in its agent's. pi's reports name no such
+file, so nothing is said of a session of pi's.
 
 #### A subagent's thread
 
@@ -677,6 +835,18 @@ small frame opens over the agent. It shows a command highlighted as shell with i
 output, an edit as a diff, a file that was read with its contents (an image as the image),
 or a subagent's task and result.
 
+A file that was read is highlighted in the mode Emacs has for its name, or else for the
+`#!` line it begins with. So is what a command printed, where all it did was print one
+file or lines of it (`cat`, `head`, `tail`, `sed -n '10,40p'`) and coloured nothing
+itself. Some languages Emacs highlights only by a tree-sitter grammar, and comes with
+none: Rust, TypeScript, Go, YAML, Dockerfiles, CMake, and Markdown where no other mode
+for it is installed. `vigil grammars`, or `M-x vigil-grammars-install`, builds those of
+`vigil-grammars` that are missing, once, into `~/.local/share/vigil/grammars`: each from
+the source and the revision Emacs itself names for it (Emacs 31 does), cloned with git
+and compiled, which needs a C compiler and the network that one time. Only vigil looks
+there, while it highlights; your own Emacs is told nothing of them. Without them such a
+file is shown plain, and nothing ever asks to install one while something is shown.
+
 A subagent is said to be running, done, failed or interrupted: failed when the call that
 launched it came back an error, interrupted when the agent was waiting for it and has
 since replied or been prompted without the subagent saying it was done. While it runs,
@@ -707,12 +877,35 @@ In the frame, shfmt parses each command and prints it again, putting each link o
 `&&`, `||` or `|` chain on its own line. Programs embedded in the command are moved into
 blocks of their own, highlighted in their language and marked `‹1›` where they were.
 That covers the Python of `python3 -c "…"`, a heredoc fed to `python3 -`, `node -e`,
-`osascript -e` (JavaScript with `-l JavaScript`), the Emacs Lisp of `emacs --eval` and
+`osascript -e` (JavaScript with `-l JavaScript`), the Perl of `perl -e` and of a cluster
+such as `perl -0777 -i -pe`, the Emacs Lisp of `emacs --eval` and
 `emacsclient -e`, `bash -c`, and a heredoc written to a
 file. Each block is laid out by its formatter (`ruff format` for Python, prettier for
-JavaScript, Emacs's own `pp-emacs-lisp-code` for Emacs Lisp without comments or
-character literals; see `vigil-command-formatters`), whether the command runs it
-or writes it to a file. Lines still too long for the frame, such as a long string ruff
+JavaScript, perltidy for Perl, Emacs's own `pp-emacs-lisp-code` for Emacs Lisp without
+comments or character literals; see `vigil-command-formatters`), whether the command
+runs it or writes it to a file. Perl is highlighted by `cperl-mode`, which shows what is
+inside a regular expression: its groups, classes and repeats, where `perl-mode` makes
+one string of the whole.
+
+An agent often edits a file with a Perl program that is nothing but substitutions,
+each a line of prose replaced by another. One too long for a line is laid out as what
+is replaced and what replaces it, between the delimiters, each broken where it has a
+`\n`, so that it reads as it does in the file:
+
+```
+‹1› perl -e
+s/
+`M-m n r` still files it and the phone.s\n
+  notes; Home counts what waits there only while something does\.
+/
+`M-m n r` still refiles it and the phone\x27s\n
+  notes; Home says so in those words (`r` "refile the inbox", "3 in the inbox"), and\n
+  counts only while something is there.
+/
+```
+
+The breaks are for reading and are not in the program; `t` shows it as given. A Perl
+program with anything else in it is laid out by perltidy (`vigil-command-perltidy`). Lines still too long for the frame, such as a long string ruff
 leaves whole, wrap under their own indentation.
 
 `e` explains each program and each option it was given, from the manuals on this machine
@@ -840,6 +1033,12 @@ them, session starts, and the reply that ended each turn. TAB unfolds a heading,
 folds all of them, and RET opens one in the frame. The top of the buffer lists what
 Claude Code's hooks don't report, and so what is missing: the system prompt, CLAUDE.md and
 memory files, compaction summaries, and the agent's own words between tool calls.
+
+Where Claude Code's transcript can be read, each call's heading ends with how many
+tokens of the context it came to, what it was given and what it gave back together, and
+the top of the buffer says how big the context is now and of what. That is the
+transcript's count, shared out as [the context view](#what-the-context-is-made-of) of
+`M-x vigil` does, which is where to see it whole; from there, `X` opens this buffer.
 
 ### Files
 
@@ -1221,9 +1420,13 @@ What to know:
 
 `vigil.el` is the half that needs no terminal: the records, the views of a call, the
 context and the prompts. `vigil-pi.el` puts a report of pi's into the words the rest
-reads, as it is read. `vigil-transcript.el` is the half that reads the agent's cooked
+reads, as it is read. `vigil-tokens.el` reads Claude Code's transcript for how big the
+context was at each request and what it is made of; it is the one place that does, and
+needs neither `vigil.el` nor cooked. `vigil-transcript.el` is the half that reads the agent's cooked
 buffer: the marks, prompt navigation and focus. `vigil-command.el` lays commands out and
-explains them, `vigil-running.el` lists what is running, `vigil-turn.el` lists a
+explains them, and says which mode a file's text is highlighted in; `vigil-grammars.el`
+keeps the tree-sitter grammars some of those modes need, and needs only Emacs;
+`vigil-running.el` lists what is running, `vigil-turn.el` lists a
 turn's calls, `vigil-edits.el` marks the lines the agent wrote and shows a turn's diff,
 `vigil-effects.el` reads what each command changed from the snapshots kept around it,
 and `vigil-compile.el` makes run buffers work like compilations. `vigil-setup` loads
@@ -1337,6 +1540,12 @@ and `M-x vigil-review`:
 | `vigil-status-detail` | `t` | Whether what is at point is shown beside the list; nil puts it under its line, folded. |
 | `vigil-status-recent` | 3 | How many of the last prompts Status names. |
 | `vigil-status-timeline-width` | 24 | Characters the longest turn's timeline is, in a list. |
+| `vigil-status-context-biggest` | 20 | How many of the biggest things in a context its view lists. |
+| `vigil-tokens-documents` | PDF, Word, … | Which files, by their names, are counted as from outside when read. |
+| `vigil-transcript-limit` | 256 MB | The biggest transcript read for what the context is made of. |
+| `vigil-grammars` | Rust, TypeScript, Go, … | The languages whose tree-sitter grammars vigil wants. |
+| `vigil-grammars-directory` | `~/.local/share/vigil/grammars` | Where they are kept, once built. |
+| `vigil-command-file-modes` | Markdown | The modes for files Emacs has none for, by their names. |
 | `vigil-status-live-files` | 12 | How many of the files changing now have their diff laid out. |
 | `vigil-status-refresh-delay` | 0.7 | Seconds after a report that the session is read again. |
 | `vigil-status-changelog` | `CHANGELOG.md` | The file a commit's versions are looked for in. |
@@ -1408,6 +1617,14 @@ emacs -Q --batch -L emacs -l tests/vigil-purpose-tests.el \
       -f ert-run-tests-batch-and-exit
 emacs -Q --batch -L emacs -l tests/vigil-fork-tests.el \
       -f ert-run-tests-batch-and-exit
+emacs -Q --batch -L emacs -l tests/vigil-tokens-tests.el \
+      -f ert-run-tests-batch-and-exit
+emacs -Q --batch -L emacs -l tests/vigil-grammars-tests.el \
+      -f ert-run-tests-batch-and-exit
 ```
+
+Every one is a fresh Emacs, told nothing. The grammars' tests highlight by the grammars
+themselves: the first run builds any that are missing, as `vigil grammars` does, and
+every run after finds them there. Where they cannot be built those tests are skipped.
 
 Each test writes made-up events to its own temporary directory.

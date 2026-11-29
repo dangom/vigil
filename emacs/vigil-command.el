@@ -18,7 +18,10 @@
 ;;   interpreter or written to a file -- are taken out to blocks of their
 ;;   own, highlighted in their language, and marked where they were by a
 ;;   numbered placeholder, and laid out by its formatter (ruff for Python,
-;;   prettier for JavaScript, Emacs's own `pp' for Emacs Lisp, see `vigil-command-formatters'), whether the command runs it or writes
+;;   prettier for JavaScript, perltidy for Perl -- or, where it is nothing
+;;   but substitutions, what each replaces and with what, on lines of their
+;;   own -- Emacs's own `pp' for Emacs Lisp, see `vigil-command-formatters'),
+;;   whether the command runs it or writes
 ;;   it to a file; showing the command as given shows it as written.
 ;; - `vigil-command-explain': each program the command runs, and each option
 ;;   it gives one, with what the program's manual says of it: bash's own
@@ -36,6 +39,7 @@
 (require 'pp)
 (require 'subr-x)
 (require 'vigil-base)
+(require 'vigil-grammars)
 (require 'ansi-color)
 
 (defgroup vigil-command nil
@@ -58,7 +62,7 @@ Its length counted without the programs taken out of it."
     ("\\`\\(?:ba\\|z\\|da\\|k\\)?sh\\'" "c" sh-mode)
     ("\\`\\(?:node\\|bun\\)\\'" "e" js-mode)
     ("\\`ruby\\'" "e" ruby-mode)
-    ("\\`perl\\'" "e" perl-mode)
+    ("\\`perl\\'" "e" cperl-mode)
     ("\\`osascript\\'" "e" applescript-mode ("l" ("JavaScript" . js-mode)))
     ("\\`emacs\\(?:-[0-9.]+\\)?\\'" ("eval" "execute") emacs-lisp-mode)
     ("\\`emacsclient\\'" ("e" "eval") emacs-lisp-mode))
@@ -90,6 +94,7 @@ With their options and numbers, and variable assignments, as in
   '((python-mode "ruff" "format" "--isolated" "--stdin-filename" "vigil.py" "-")
     (sh-mode "shfmt" "-i" "2" "-ci" "-sr" "-bn")
     (js-mode "prettier" "--stdin-filepath" "vigil.js")
+    (cperl-mode vigil-command-format-perl)
     (emacs-lisp-mode vigil-command-format-elisp))
   "Formatters for the programs a command runs: (MODE PROGRAM ARGS...).
 PROGRAM reads the program on its standard input and prints it laid out;
@@ -97,6 +102,14 @@ where it is missing or fails, the program is shown as given.  Or
 \(MODE FUNCTION): FUNCTION is given the program and returns it laid out,
 or nil to show it as given."
   :type '(repeat (cons function (choice (list function) (repeat string)))))
+
+(defcustom vigil-command-perltidy
+  '("perltidy" "--noprofile" "--standard-output" "--standard-error-output")
+  "The program a Perl program is laid out by, and its arguments.
+It reads the program on its standard input and prints it laid out.  A
+program that is nothing but substitutions is laid out here instead: see
+`vigil-command-format-perl'."
+  :type '(repeat string))
 
 (defcustom vigil-command-subcommands
   '("git" "cargo" "npm" "pnpm" "yarn" "docker" "podman" "kubectl" "uv" "gh"
@@ -137,15 +150,18 @@ Nil if PROGRAM is missing or fails."
              (buffer-string))))))
 
 (defun vigil-command-fontify (text mode)
-  "TEXT with the faces MODE's font lock gives it; TEXT as it is without MODE."
+  "TEXT with the faces MODE's font lock gives it; TEXT as it is without MODE.
+A mode that highlights by a grammar finds vigil's (vigil-grammars.el), and
+one whose grammar is missing leaves TEXT as it is: nothing is asked."
   (if (not (and mode (fboundp mode)))
       text
     (with-temp-buffer
       (insert text)
-      ;; Quietly: some modes say how they set themselves up.
-      (let ((inhibit-message t) (message-log-max nil))
-        (delay-mode-hooks (funcall mode)))
-      (ignore-errors (font-lock-ensure))
+      (vigil-grammars-let
+        ;; Quietly: some modes say how they set themselves up.
+        (let ((inhibit-message t) (message-log-max nil))
+          (ignore-errors (delay-mode-hooks (funcall mode))))
+        (ignore-errors (font-lock-ensure)))
       (buffer-string))))
 
 (defconst vigil-command-remembered 256
@@ -296,10 +312,49 @@ Its entry's MODE, unless an option among ARGS after it names another language."
                    lines "\n")
       text)))
 
+(defun vigil-command--mode (mode)
+  "MODE, a major mode found by a file's name or its `#!' line, if it is one.
+Perl's as `cperl-mode', which highlights what is inside a regular
+expression, where `perl-mode' makes one string of it; and so that a Perl
+program is one mode's however it was come by."
+  (and (symbolp mode) (fboundp mode)
+       (if (eq mode 'perl-mode) 'cperl-mode mode)))
+
+(defcustom vigil-command-file-modes
+  '(("\\.\\(?:md\\|markdown\\|mdx\\)\\'" markdown-ts-mode markdown markdown-inline))
+  "The modes to highlight files in that Emacs has none for, by their names.
+Each (REGEXP MODE LANGUAGE...): a file whose name matches REGEXP is
+highlighted in MODE, where the grammars of every LANGUAGE are there."
+  :type '(repeat (cons regexp (cons function (repeat symbol)))))
+
 (defun vigil-command--mode-for-file (file)
-  "The major mode FILE would be visited in, if it has one by its name."
-  (let ((mode (assoc-default file auto-mode-alist #'string-match)))
-    (and (symbolp mode) (fboundp mode) mode)))
+  "The major mode FILE would be visited in, if it has one by its name.
+Or the one `vigil-command-file-modes' has for it."
+  (or (vigil-command--mode (assoc-default file auto-mode-alist #'string-match))
+      (pcase-let ((`(,mode . ,languages)
+                   (assoc-default file vigil-command-file-modes #'string-match)))
+        ;; A mode Emacs has and does not load of itself is in a library of
+        ;; its own name.
+        (and mode
+             (cl-every #'vigil-grammars-there-p languages)
+             (or (fboundp mode) (require mode nil t))
+             (fboundp mode)
+             mode))))
+
+(defun vigil-command--mode-for-text (text)
+  "The major mode of TEXT by the `#!' line it begins with, if it has one."
+  (and (stringp text)
+       (string-match
+        "\\`#![ \t]*\\(?:\\S-*/env[ \t]+\\(?:-\\S-+[ \t]+\\)*\\)?\\(\\S-+\\)" text)
+       (vigil-command--mode
+        (assoc-default (file-name-nondirectory (match-string 1 text))
+                       interpreter-mode-alist #'string-match-p))))
+
+(defun vigil-command-mode-for (file &optional text)
+  "The mode to highlight the text of FILE in: by its name, or else by the
+`#!' line TEXT, what is shown of it, begins with.  Nil where neither says."
+  (or (and (stringp file) (vigil-command--mode-for-file file))
+      (vigil-command--mode-for-text text)))
 
 (defun vigil-command--scripts (tree source)
   "The programs and texts inside the command TREE, in SOURCE, to take out.
@@ -480,6 +535,94 @@ nothing printing would lose (`vigil-command--elisp-forms')."
             (let ((laid-out (string-trim-right (buffer-string))))
               (and (equal forms (vigil-command--elisp-forms laid-out))
                    laid-out))))))))
+
+;;;; Perl
+
+(defun vigil-command--perl-part (code start open)
+  "Where the part of a substitution that begins at START in CODE ends.
+The index of the delimiter that closes it, OPEN being the one that opened
+it: the same character, or for a bracket its other, brackets inside
+counted.  What a backslash is before is passed over.  Nil if it never ends."
+  (let* ((close (or (cdr (assq open '((?\{ . ?\}) (?\[ . ?\]) (?\( . ?\)) (?< . ?>))))
+                    open))
+         (paired (/= close open))
+         (depth 0) (pos start) found)
+    (while (and (not found) (< pos (length code)))
+      (let ((char (aref code pos)))
+        (cond ((eq char ?\\) (cl-incf pos))
+              ((and paired (eq char open)) (cl-incf depth))
+              ((and (eq char close) (> depth 0)) (cl-decf depth))
+              ((eq char close) (setq found pos))))
+      (cl-incf pos))
+    found))
+
+(defun vigil-command--perl-substitutions (code)
+  "CODE, a Perl program, as its substitutions, if it is nothing else.
+Each (OPEN PATTERN BETWEEN REPLACEMENT CLOSE): OPEN is `s' and its
+delimiter, BETWEEN what is between the two parts, and CLOSE the last
+delimiter with the flags and the semicolon after it.  Nil where CODE has
+anything else in it: that is a program, and perltidy's to lay out."
+  (let ((pos 0) (found nil) (going t))
+    (while (and going
+                (string-match "[ \t\n]*s\\([^[:alnum:]_[:space:]]\\)" code pos)
+                (= (match-beginning 0) pos))
+      (let* ((open (aref code (match-beginning 1)))
+             (paired (memq open '(?\{ ?\[ ?\( ?<)))
+             (first (match-end 0))
+             (middle (vigil-command--perl-part code first open))
+             ;; Between brackets: the one closing, any space, the one opening.
+             (second (and middle
+                          (if (not paired)
+                              (1+ middle)
+                            (and (string-match "[ \t\n]*[[({<]" code (1+ middle))
+                                 (= (match-beginning 0) (1+ middle))
+                                 (match-end 0)))))
+             (end (and second
+                       (vigil-command--perl-part code second (aref code (1- second)))))
+             (after (and end
+                         (string-match "[a-z]*[ \t\n]*;?[ \t\n]*" code (1+ end))
+                         (match-end 0))))
+        (if (null after)
+            (setq going nil found nil)
+          (push (list (concat "s" (string open))
+                      (substring code first middle)
+                      (string-trim (substring code middle second))
+                      (substring code second end)
+                      (string-trim (substring code end after)))
+                found)
+          (setq pos after))))
+    (and going (= pos (length code)) (nreverse found))))
+
+(defun vigil-command--perl-lines (text)
+  "TEXT, a part of a substitution, with a line broken after each `\\n' in it.
+As the text it matches or puts in is broken: so that it reads as it does in
+the file."
+  (string-trim-right
+   (replace-regexp-in-string "\\\\\\(?:.\\|\n\\)"
+                             (lambda (escape) (if (equal escape "\\n") "\\n\n" escape))
+                             text t t)
+   "\n"))
+
+(defun vigil-command-format-perl (code)
+  "CODE, a Perl program, laid out to be read; nil to show it as given.
+A program that is nothing but substitutions, as an agent's edit of a file
+is, has each on lines of its own: what is replaced, then what replaces it,
+each broken where it has a `\\n', between the delimiters.  One short enough
+for a line (`vigil-command-width') stays on one.  The breaks are for
+reading: they are not in the program.  Any other program is
+laid out by `vigil-command-perltidy'."
+  (if-let* ((substitutions (vigil-command--perl-substitutions code)))
+      (mapconcat
+       (pcase-lambda (`(,open ,pattern ,between ,replacement ,close))
+         (let ((whole (concat open pattern between replacement close)))
+           (if (<= (length whole) vigil-command-width)
+               whole
+             (concat open "\n" (vigil-command--perl-lines pattern) "\n"
+                     between "\n" (vigil-command--perl-lines replacement) "\n"
+                     close))))
+       substitutions "\n")
+    (vigil-command--filter (car vigil-command-perltidy) (cdr vigil-command-perltidy)
+                           code)))
 
 (defvar vigil-command--tidied (make-hash-table :test #'equal)
   "Commands tidied, by their text.")
@@ -719,13 +862,10 @@ interpreter's own."
 
 (defun vigil-command--script-mode (file)
   "The mode to highlight the script FILE in: by its name, or its `#!' line."
-  (or (vigil-command--mode-for-file file)
-      (with-temp-buffer
-        (ignore-errors (insert-file-contents file nil 0 256))
-        (when (looking-at "#![ \t]*\\(?:\\S-*/env[ \t]+\\(?:-\\S-+[ \t]+\\)*\\)?\\(\\S-+\\)")
-          (let* ((name (file-name-nondirectory (match-string 1)))
-                 (mode (assoc-default name interpreter-mode-alist #'string-match-p)))
-            (and (symbolp mode) (fboundp mode) mode))))))
+  (vigil-command-mode-for
+   file (with-temp-buffer
+          (ignore-errors (insert-file-contents file nil 0 256))
+          (buffer-string))))
 
 (defun vigil-command-insert-scripts (files)
   "Insert FILES, the scripts a command names, as they are now.

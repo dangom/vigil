@@ -547,6 +547,182 @@ full in the buffer beside."
         (vigil-status-show-prompts)
         (should (string-match-p "They pass" (buffer-string)))))))
 
+(ert-deftest vigil-status-shows-what-the-context-is-made-of ()
+  "The context view: of what sectors the context is, each with the files it
+read and the things of it; what each prompt added to it and where it was
+summarized; the biggest things in it; and, beside the list, what the sector
+or the prompt at point is made of.  A command in it leads to the commands."
+  (let* ((vigil-directory (make-temp-file "vigil-status" t))
+         (began (- (float-time) 600))
+         (vigil-status-tests--time began)
+         (transcript (expand-file-name "s.jsonl" vigil-directory))
+         (said (lambda (prompt content &rest more)
+                 `((type . "user") (promptId . ,prompt)
+                   (message . ((role . "user") (content . ,content))) ,@more)))
+         (model (lambda (id context written thought &rest blocks)
+                  `((type . "assistant")
+                    (message . ((id . ,id) (content . ,(vconcat blocks))
+                                (usage . ((input_tokens . ,context)
+                                          (output_tokens . ,written)
+                                          (output_tokens_details
+                                           . ((thinking_tokens . ,thought))))))))))
+         (prompt (lambda (seconds text id)
+                   (vigil-status-tests--write
+                    "proj.1" seconds
+                    `((hook_event_name . "UserPromptSubmit") (prompt . ,text)
+                      (prompt_id . ,id) (transcript_path . ,transcript))))))
+    (vigil-survey-forget)
+    (clrhash vigil-tokens--ledgers)
+    (unwind-protect
+        (progn
+          (funcall prompt 0 "Fix it" "p1")
+          (vigil-status-tests--write
+           "proj.1" 5 (vigil-status-tests--call "PostToolUse" "Bash" "t1"
+                                                '((command . "make test"))
+                                                '(tool_response . ((stdout . "ok")))))
+          (funcall prompt 60 "Now the docs" "p2")
+          (vigil-status-tests--write
+           "proj.1" 5 (vigil-status-tests--call "PostToolUse" "Bash" "t3"
+                                                '((command . "cat /src/proj/README.md"))
+                                                '(tool_response . ((stdout . "r")))))
+          (with-temp-file transcript
+            (dolist (entry
+                     (list
+                      (funcall said "p1" "Fix it")
+                      ;; 10000 read, 2 of them the prompt: the rest the system's.
+                      (funcall model "m1" 10000 300 100 '((type . "thinking") (thinking . ""))
+                               '((type . "tool_use") (id . "t1") (name . "Bash")
+                                 (input . ((command . "make test")))))
+                      (funcall said "p1" `[((type . "tool_result") (tool_use_id . "t1")
+                                            (content . ,(make-string 700 ?x)))])
+                      ;; Grew by 600: 300 written, 300 for what it printed.
+                      (funcall model "m2" 10600 50 0 '((type . "text") (text . "Done.")))
+                      `((type . "system") (subtype . "compact_boundary")
+                        (timestamp . ,(format-time-string "%FT%T.000Z" (+ began 30) t))
+                        (compactMetadata . ((preTokens . 10650))))
+                      (funcall said "p1" (make-string 500 ?s) '(isCompactSummary . t))
+                      (funcall said "p2" "Now the docs")
+                      ;; 10200 read: the system's 9998, the prompt's 4, and
+                      ;; so 198 for what the summary left.
+                      (funcall model "m3" 10200 100 0
+                               '((type . "tool_use") (id . "t2") (name . "Read")
+                                 (input . ((file_path . "/src/proj/README.md"))))
+                               '((type . "tool_use") (id . "t3") (name . "Bash")
+                                 (input . ((command . "cat /src/proj/README.md")))))
+                      (funcall said "p2" `[((type . "tool_result") (tool_use_id . "t2")
+                                            (content . ,(make-string 600 ?r)))
+                                           ((type . "tool_result") (tool_use_id . "t3")
+                                            (content . ,(make-string 600 ?r)))])
+                      ;; Grew by 500: 100 written, 200 for what each read.
+                      (funcall model "m4" 10700 20 0 '((type . "text") (text . "Ok.")))))
+              (insert (json-serialize entry) "\n")))
+          (let ((vigil-status-tests--detail t))
+            (vigil-status-tests--in-buffer
+              ;; The status says how big it is, and which key says of what.
+              (should (string-match-p "^Context +11k tokens +x says of what$" (buffer-string)))
+              (should (string-match-p "b Build .*x Context" tab-line-format))
+              (vigil-status-show-context)
+              (let ((text (buffer-string)))
+                (should (string-match-p "^Context +11k tokens now$" text))
+                (should (string-match-p "^Summarized +at [^\n]+, from 11k to 10k$" text))
+                ;; What every request read, all together.
+                (should (string-match-p "^Carried +[0-9]+k tokens read, over [0-9]+ requests: " text))
+                ;; A bar of it, mostly the system's, and a line a sector.
+                (should (string-match-p "^  ═+▞+░+$" text))
+                (should (string-match-p "^  ═ +System +10k +93% +the system prompt" text))
+                (should (string-match-p "^  ░ +Read +500 +5% " text))
+                (should (string-match-p "^  ▞ +Summary +198 +2% " text))
+                (should (string-match-p "^  ▌ +Prompts +4 +<1% " text))
+                ;; What each prompt added, the last first, and between them
+                ;; where it was summarized.
+                (should (string-match-p
+                         (concat "^ +2 +[^\n]+ 11k +\\+722 +▞+▐?░+ +Now the docs\n"
+                                 " +summarized at [^\n]+, from 11k to 10k\n"
+                                 " +1 +[^\n]+ 11k +\\+652 +▐+┄+█+ +Fix it$")
+                         text))
+                ;; The biggest in it now: nothing of what was summarized away.
+                (should (string-match-p "^The biggest in it now  6 of 6$" text))
+                (should-not (string-match-p "make test" text))
+                (should-not (string-match-p " $" text))
+                (should (<= (apply #'max (mapcar #'string-width (split-string text "\n")))
+                            120)))
+              ;; It lands on the biggest sector: what is of it is beside.
+              (should (equal (vigil-status--thing) '(sector . system)))
+              (re-search-forward "^  ░ +Read")
+              (should (equal (vigil-status--thing) '(sector . read)))
+              (with-current-buffer (vigil-status--detail-draw (vigil-status--thing))
+                (let ((text (buffer-string)))
+                  (should (string-match-p "Read .*500 tokens .*5%% of the context .*2 things"
+                                          header-line-format))
+                  ;; The file both read, however each named it: twice, under
+                  ;; the second prompt.
+                  (should (string-match-p "^By file: 1 file, " text))
+                  (should (string-match-p "^ +500 +500 +2 +2 +[^\n]*/src/proj/README\\.md$" text))
+                  (should (string-match-p "^Each: 2 things, the biggest first$" text))
+                  (should (string-match-p "^ +2[0-9][0-9] +2[0-9][0-9] +░ +Read +2 +Bash cat /src/proj/README\\.md$"
+                                          text)))
+                ;; A file's line names it, and a call's line is its call's.
+                (goto-char (point-min))
+                (re-search-forward "^ +500 +500 +2 ")
+                (should (equal (get-text-property (point) 'vigil-status-path)
+                               "/src/proj/README.md"))
+                (should-not (get-text-property (point) 'vigil-status-call))
+                (search-forward "Bash cat")
+                (should (equal (get-text-property (point) 'vigil-status-call) "t3"))
+                (should (equal (get-text-property (point) 'vigil-status-path)
+                               "/src/proj/README.md")))
+              ;; A prompt: what that added is beside.
+              (re-search-forward "^ +2 +[^\n]+Now the docs")
+              (should (equal (vigil-status--thing) '(context . 2)))
+              (with-current-buffer (vigil-status--detail-draw (vigil-status--thing))
+                (should (string-match-p "Prompt 2 .*added 722 .*11k after it" header-line-format))
+                (should (string-match-p "^  ░ +Read +500 +69% " (buffer-string))))
+              (vigil-status-next-heading)
+              (should (equal (vigil-status--thing) '(context . 1)))
+              (with-current-buffer (vigil-status--detail-draw (vigil-status--thing))
+                (let ((text (buffer-string)))
+                  (should (string-match-p "Prompt 1 .*added 652 .*11k after it" header-line-format))
+                  (should (string-match-p "^  █ +Commands +500 +77% " text))
+                  (should (string-match-p "^  ┄ +Thinking +100 +15% " text))
+                  (should (string-match-p "^In it now +none of it: it was summarized away$" text))
+                  (should (string-match-p
+                           "^ +500 +[0-9]+ +█ +Commands +Bash make test +since summarized away$" text)))
+                ;; A call's line is its call's.
+                (goto-char (point-min))
+                (search-forward "make test")
+                (should (equal (get-text-property (point) 'vigil-status-call) "t1")))
+              ;; From a command in the context, the list of commands is at it;
+              ;; one that only looked is listed for it.
+              (goto-char (point-min))
+              (re-search-forward "Bash cat /src")
+              (should (equal (get-text-property (point) 'vigil-status-call) "t3"))
+              (should-not vigil-status--looks)
+              (vigil-status-show-commands)
+              (should (eq vigil-status--view 'commands))
+              (should vigil-status--looks)
+              (should (equal (get-text-property (point) 'vigil-status-call) "t3"))
+              ;; Without the window beside, a sector's things are under its
+              ;; line, folded.
+              (vigil-status-toggle-detail)
+              (vigil-status-show-context)
+              (goto-char (point-min))
+              (re-search-forward "^  ░ +Read")
+              (let ((fold (vigil-ui-fold-here)))
+                (should (vigil-ui-folded-p fold))
+                (vigil-status-act)
+                (should-not (vigil-ui-folded-p fold)))
+              (should (string-match-p "^    By file: 1 file, " (buffer-string)))
+              (vigil-status-toggle-detail)
+              (vigil-status-show-context)
+              ;; A conversation whose file is gone: that is said.
+              (delete-file transcript)
+              (vigil-status-refresh)
+              (should (string-match-p "Nothing is known of this session's context"
+                                      (buffer-string))))))
+      (delete-directory vigil-directory t)
+      (clrhash vigil-tokens--ledgers)
+      (vigil-survey-forget))))
+
 (ert-deftest vigil-status-tells-a-look-from-a-command ()
   "A command that only reads is a look: by its words, and by what it did."
   (dolist (command '("cat a | grep b" "sed -n 1,5p f; git log --oneline -3"
@@ -600,6 +776,75 @@ and listed when asked for."
         (should (string-match-p "^For +1 look   1 test   2 run$" text))
         (should (string-match-p " test +Run the tests$" text))
         (should (string-match-p " run +no end +\\./lint$" text))))))
+
+(ert-deftest vigil-status-counts-what-the-commands-used ()
+  "The programs view: each program the commands ran, and each script one was
+given, with how often and for how long; the commands that used it, under
+its line and beside the list; and the agent's own tools."
+  (skip-unless (executable-find "git"))
+  (vigil-status-tests--with-session
+    (vigil-status-tests--write
+     "proj.1" 1 (vigil-status-tests--call
+                 "PreToolUse" "Bash" "c4" '((command . "timeout 60 make test | tail -3"))))
+    (vigil-status-tests--write
+     "proj.1" 7 (vigil-status-tests--call
+                 "PostToolUse" "Bash" "c4" '((command . "timeout 60 make test | tail -3"))
+                 '(tool_response . ((stdout . "ok")))))
+    (vigil-status-tests--in-buffer
+      (should (eq (lookup-key vigil-status-mode-map "m") #'vigil-status-show-programs))
+      (vigil-status-show-programs)
+      (should (eq vigil-status--view 'programs))
+      (should (string-match-p "m Programs" tab-line-format))
+      (let ((text (buffer-string)))
+        (should (string-match-p "^Programs +5, in 4 commands that took " text))
+        (should (string-match-p "^Order +the most used first +D changes it$" text))
+        ;; `make test' twice, 3 and 7 seconds: the most used is first.
+        (should (string-match-p "Program +Where\n +2 +10s +[<0-9]+% +10s +5\\.0s +7\\.0s +make\\b" text))
+        ;; What a wrapper ran, and what it was piped to, are used too.
+        (should (string-match-p "^ +1 +7\\.0s +[<0-9]+% +7\\.0s +7\\.0s +7\\.0s +timeout\\b" text))
+        (should (string-match-p "^ +1 +7\\.0s +7\\.0s +7\\.0s +tail\\b" text))
+        ;; One named by where it is in the project is named so.
+        (should (string-match-p "^ +1 [^\n]* lint *$" text))
+        ;; The agent's tools: every call.
+        (should (string-match-p "^The agent's tools  every call, a command or not$" text))
+        (should (string-match-p "^ +4 +[^\n]+ +Bash$" text))
+        (should (string-match-p "^ +1 +[^\n]* +Edit$" text)))
+      ;; Under a program's line, the commands that used it, the longest first.
+      (goto-char (point-min))
+      (re-search-forward " make\\b")
+      (should (equal (get-text-property (point) 'vigil-status-program) "make"))
+      (should (vigil-ui-fold-here))
+      (vigil-status-act)
+      (should (string-match-p
+               "make\\b[^\n]*\n +# +When +Took +Command\n +2 +[^\n]+ 7\\.0s +timeout 60 make test | tail -3\n +1 +[^\n]+ 3\\.0s +Run the tests\n"
+               (buffer-string)))
+      (forward-line 2)
+      (should (equal (get-text-property (point) 'vigil-status-call) "c4"))
+      ;; By how long its commands took: the same here, and `D' says so.
+      (vigil-status-by-duration)
+      (should (eq vigil-status--view 'programs))
+      (should (string-match-p "^Order +the one that led for longest first" (buffer-string))))
+    ;; Beside the list, the program at point is its commands.
+    (let ((vigil-status-tests--detail t))
+      (vigil-status-tests--in-buffer
+        (vigil-status-show-programs)
+        (goto-char (point-min))
+        (re-search-forward " make\\b")
+        (should (equal (vigil-status--thing) '(program . "make")))
+        ;; Nothing is under its line then.
+        (should-not (string-match-p "Run the tests" (buffer-string)))
+        (with-current-buffer (vigil-status--detail-draw (vigil-status--thing))
+          (let ((text (buffer-string)))
+            (should (string-match-p "make .*in 2 commands .*10s in all" header-line-format))
+            (should (string-match-p "^Took +10s in all, 5\\.0s each on average, 7\\.0s at most$"
+                                    text))
+            (should (string-match-p "^Led +2 of them, 10s: " text))
+            (should (string-match-p "^With +timeout 1 +tail 1$" text))
+            (should (string-match-p "^The commands that used it  the longest first$" text))
+            (should (string-match-p "^ +2 +[^\n]+ 7\\.0s +timeout 60 make test | tail -3$" text)))
+          (goto-char (point-min))
+          (search-forward "Run the tests")
+          (should (equal (get-text-property (point) 'vigil-status-call) "c1")))))))
 
 (ert-deftest vigil-status-lays-a-command-out-to-be-read ()
   "A command shown whole is laid out by shfmt and highlighted, the program

@@ -389,6 +389,98 @@ out.  Where a program is now is not always where it was when it ran."
             (push (cons program file) found))))
       (append (nreverse named) (nreverse found)))))
 
+;;;; What a command uses
+
+(defconst vigil-purpose--wrappers
+  '("timeout" "gtimeout" "time" "nohup" "sudo" "env" "xargs" "command" "exec" "nice"
+    "caffeinate" "stdbuf" "npx" "bunx" "uvx")
+  "Programs that run the program they are given: what follows one is used too.")
+
+(defconst vigil-purpose--runners
+  '(("uv" . "run") ("poetry" . "run") ("pipenv" . "run") ("pdm" . "run")
+    ("npm" . "exec") ("pnpm" . "exec") ("bundle" . "exec") ("mise" . "exec")
+    ("docker" . "exec"))
+  "Programs that, given the word after them, run what follows: (PROGRAM . WORD).")
+
+(defconst vigil-purpose--script-runners
+  "\\`\\(?:python[0-9.]*\\|pypy[0-9.]*\\|bash\\|sh\\|zsh\\|node\\|bun\\|deno\\|ruby\\|perl\\|Rscript\\|lua\\)\\'"
+  "Programs that run the script they are given: a file of the project's, often.")
+
+(defun vigil-purpose--uses-of (tokens)
+  "What TOKENS, the words of one simple command, use: names, in order.
+Its program; the program a wrapper is given; the module `python -m' runs;
+and the script an interpreter is given."
+  (let ((skip (lambda (tokens)
+                ;; Options, numbers and durations, and what sets a variable.
+                (while (and tokens
+                            (string-match-p
+                             "\\`\\(?:-.*\\|[0-9.]+[smhd]?\\|[A-Za-z_][A-Za-z0-9_]*=.*\\)\\'"
+                             (car tokens)))
+                  (setq tokens (cdr tokens)))
+                tokens))
+        (uses nil) (guard 0))
+    ;; What the shell says before a command is none.
+    (while (member (car tokens) '("if" "then" "else" "elif" "do" "while" "until" "!"))
+      (setq tokens (cdr tokens)))
+    (while (and tokens (< (cl-incf guard) 8))
+      (setq tokens (seq-drop-while
+                    (lambda (token) (string-match-p "\\`[A-Za-z_][A-Za-z0-9_]*=" token))
+                    tokens))
+      (let* ((word (car tokens))
+             (rest (cdr tokens))
+             ;; Named by where it is in the project, it is that; by where
+             ;; it is on the machine, its name.
+             (name (cond ((null word) nil)
+                         ((file-name-absolute-p word) (file-name-nondirectory word))
+                         (t (string-remove-prefix "./" word)))))
+        (setq tokens nil)
+        (when name
+          (push name uses)
+          (cond
+           ((member name vigil-purpose--wrappers)
+            (setq tokens (funcall skip rest)))
+           ((equal (cdr (assoc name vigil-purpose--runners)) (car rest))
+            (setq tokens (funcall skip (cdr rest))))
+           ((string-match-p vigil-purpose--script-runners name)
+            (let ((module (cadr (member "-m" rest)))
+                  (given (car (funcall skip rest))))
+              (cond ((and module (string-prefix-p "py" name)) (push module uses))
+                    ;; A file, by its name: not a directory an option was given.
+                    ((and given (string-match-p "\\.[A-Za-z0-9]+\\'" given))
+                     (push (string-remove-prefix "./" given) uses)))))))))
+    (nreverse uses)))
+
+(defun vigil-purpose-uses (command &optional leading)
+  "What COMMAND, a shell command as text, uses: names, each once, in order.
+With LEADING, only what leads: of programs joined by pipes, the first, which
+the others are given the output of (`emacs … | grep x | tail': emacs).
+The programs it runs, by their names, or as it names them where that is by
+a path of the project's (`bin/vigil'); the program a wrapper runs (`timeout
+60 emacs': both); the module `python -m' runs; and the script an
+interpreter is given (`python3 tools/gen.py': both).  The shell's own words
+are none.  Split roughly, as text: what is quoted or in a heredoc is not
+looked into, and nothing is asked of the machine."
+  (when (stringp command)
+    (let ((bare (replace-regexp-in-string
+                 "[0-9]*>&[0-9-]+\\|[0-9]*[<>]+[ \t]*[^ \t\n;|&<>()]+\\|\"\"" " "
+                 (vigil-purpose--bare command)))
+          (uses nil))
+      (dolist (segment
+               (mapcan (lambda (joined)
+                         ;; The programs of one pipe: all of them, or the first.
+                         (let ((parts (split-string joined "|&?" t "[ \t]+")))
+                           (if leading (seq-take parts 1) parts)))
+                       (split-string bare "[;\n]+\\|&&?\\|||\\|\\$(\\|`" t "[ \t]+")))
+        (dolist (name (vigil-purpose--uses-of
+                       (split-string segment "[][ \t(){}<>'\",]+" t)))
+          (when (and (string-match-p "\\`[A-Za-z0-9_./+@:-]+\\'" name)
+                     (string-match-p "[A-Za-z]" name)
+                     (not (string-prefix-p "-" name))
+                     (not (member name vigil-purpose--shell-words))
+                     (not (member name uses)))
+            (push name uses))))
+      (nreverse uses))))
+
 ;;;; A command that only looks, and one that writes
 
 (defun vigil-purpose--words (command)
@@ -420,6 +512,34 @@ only to look; and it writes no file with a redirection."
                      looks (and (member (match-string 1 command) vigil-purpose-looking-git)
                                 t)))
              looks)))))
+
+(defun vigil-purpose-printed-file (command)
+  "The file COMMAND, a shell command as text, printed as it is; nil if none.
+One file, all of it or some lines of it, and nothing else: `cat', `head',
+`tail' or `sed -n' with lines to print, however they are joined.  What they
+print is the file's own text, and can be read as the file is."
+  (when (vigil-purpose-looks-p command)
+    (pcase-let* ((`(,words . ,programs) (vigil-purpose--words command))
+                 (files (delete-dups
+                         (cl-loop for (word program how) in words
+                                  when (and (eq how 'argument)
+                                            (not (equal program "cd"))
+                                            (not (string-prefix-p "/dev/" word)))
+                                  collect word))))
+      (and files (null (cdr files))
+           (cl-every (lambda (program) (member program '("cd" "cat" "head" "tail" "sed")))
+                     programs)
+           ;; Not with its lines numbered, or its characters shown.
+           (not (string-match-p "\\_<cat\\_>[^|;&\n]*[ \t]-[a-zA-Z]" command))
+           ;; sed, only to print lines by their numbers.
+           (let ((start 0) (prints t))
+             (while (and prints (string-match "\\_<sed\\_>\\([^|;&\n]*\\)" command start))
+               (setq start (match-end 0)
+                     prints (string-match-p
+                             "\\`[ \t]+-n[ \t]+['\"]?[0-9$]+\\(?:,[0-9$]+\\)?p['\"]?[ \t]"
+                             (match-string 1 command))))
+             prints)
+           (car files)))))
 
 (defun vigil-purpose-writes-p (command)
   "Whether COMMAND, a shell command as text, writes files, going by its words.

@@ -521,6 +521,7 @@ the transcript; a subagent's from its own; and kept up as the file grows."
                                                            (cache_creation_input_tokens . 1000)
                                                            (cache_read_input_tokens . ,tokens)))))))))
                          "\n"))))
+    (clrhash vigil-tokens--ledgers)
     (unwind-protect
         (with-temp-buffer
           (setq-local vigil--transcript main)
@@ -555,16 +556,12 @@ the transcript; a subagent's from its own; and kept up as the file grows."
             ;; about yet.
             (let ((vigil-transcript-limit 10))
               (should-not (vigil--context (vigil-call--make :id "t3" :name "Bash") agent)))
-            ;; Done with: what was read of it goes.
-            (vigil--forget-transcript)
-            (should-not (cl-some (lambda (buffer)
-                                   (string-prefix-p " *vigil transcript " (buffer-name buffer)))
-                                 (buffer-list)))
-            (should (equal (vigil--tokens 151003) "151k"))
+            ;; Done with: what was read of it goes, its subagent's too.
+            (should (= (hash-table-count vigil-tokens--ledgers) 2))
+            (vigil-tokens-forget vigil--transcript)
+            (should (= (hash-table-count vigil-tokens--ledgers) 0))
             (should (string-match-p "  ·  41k context" (vigil--header call (list call) agent)))))
-      (dolist (buffer (buffer-list))
-        (when (string-prefix-p " *vigil transcript " (buffer-name buffer))
-          (kill-buffer buffer)))
+      (clrhash vigil-tokens--ledgers)
       (delete-directory dir t))))
 
 (ert-deftest vigil-turn-lists-a-turns-calls-in-order ()
@@ -737,6 +734,54 @@ the turn, oldest first; and a note of what hooks do not report."
             (should (string-match-p "^  \\* (setq x 1)$" (buffer-string)))
             (should (string-match-p "^  It sets x\\.$" (buffer-string))))
         (kill-buffer context)))))
+
+(ert-deftest vigil-context-says-how-big-each-call-is ()
+  "Where the transcript can be read, a call says how many tokens of the
+context it came to, and the top of the buffer what the context is made of."
+  (let ((transcript (make-temp-file "vigil-transcript" nil ".jsonl"))
+        (model (lambda (id context written &rest blocks)
+                 `((type . "assistant")
+                   (message . ((id . ,id) (content . ,(vconcat blocks))
+                               (usage . ((input_tokens . ,context)
+                                         (output_tokens . ,written)))))))))
+    (clrhash vigil-tokens--ledgers)
+    (unwind-protect
+        (vigil-tests--with-agent ""
+          (with-temp-file transcript
+            (dolist (entry
+                     (list
+                      '((type . "user") (message . ((content . "read a.el"))))
+                      (funcall model "m1" 10000 100
+                               '((type . "tool_use") (id . "r1") (name . "Read")
+                                 (input . ((file_path . "/tmp/a.el")))))
+                      `((type . "user")
+                        (message . ((content . [((type . "tool_result") (tool_use_id . "r1")
+                                                 (content . ,(make-string 600 ?x)))]))))
+                      ;; Grew by 400: the 100 written, 300 for the file.
+                      (funcall model "m2" 10400 20 '((type . "text") (text . "It sets x.")))))
+              (insert (json-serialize entry) "\n")))
+          (vigil-tests--write-raw dir `((hook_event_name . "SessionStart") (source . "startup")
+                                        (transcript_path . ,transcript)))
+          (vigil-tests--write dir "PostToolUse" "r1" "Read" '((file_path . "/tmp/a.el"))
+                              '((type . "text")
+                                (file (filePath . "/tmp/a.el") (content . "(setq x 1)\n"))))
+          ;; A call the transcript does not have says nothing of its size.
+          (vigil-tests--write dir "PostToolUse" "t9" "Bash" '((command . "ls"))
+                              '((stdout . "a.el")))
+          (vigil-mode 1)
+          (let ((context (vigil-context)))
+            (unwind-protect
+                (with-current-buffer context
+                  (should (string-match-p
+                           "^In its context now, 10k tokens: system 10k, read 400, replies 20, prompts 3\\.$"
+                           (buffer-string)))
+                  (should (equal (vigil-tests--headings)
+                                 '("* Session start (startup)"
+                                   "* Read  /tmp/a.el  ·  done 0.0s  400"
+                                   "* Bash  ls  ·  done 0.0s"))))
+              (kill-buffer context))))
+      (clrhash vigil-tokens--ledgers)
+      (delete-file transcript))))
 
 (ert-deftest vigil-context-keeps-what-was-open-as-it-grows ()
   "A new report draws the context again: an entry that was open stays open."

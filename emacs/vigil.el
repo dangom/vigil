@@ -1,7 +1,7 @@
 ;;; vigil.el --- An agent's tool calls, to inspect and to review -*- lexical-binding: t; -*-
 
 ;; Author: Daniel Gomez
-;; Version: 0.10.0
+;; Version: 0.11.0
 ;; Package-Requires: ((emacs "29.1") (cooked "1.0"))
 ;; Keywords: tools, processes
 
@@ -38,7 +38,9 @@
 ;;   prompts, every call with its full result, subagents' tasks and results
 ;;   with their calls folded under them, session starts and the reply ending
 ;;   each turn -- one heading each, TAB to unfold, RET to inspect.  It also
-;;   says what hooks do not report, and so what is not there.
+;;   says what hooks do not report, and so what is not there; and, from
+;;   Claude Code's transcript, how many tokens each call came to and what
+;;   the context is made of (vigil-tokens.el).
 ;; - offers the prompts given to agents on this machine, to give again
 ;;   (`vigil-prompts').
 ;;
@@ -77,6 +79,7 @@
 (require 'vigil-base)
 (require 'vigil-command)
 (require 'vigil-pi)
+(require 'vigil-tokens)
 
 (autoload 'vigil-running "vigil-running"
   "List the commands agents started that are still going, and what they are doing."
@@ -188,9 +191,6 @@ taken, and for each agent's record started afresh.")
 (defvar-local vigil--notes nil
   "Session starts and the replies that ended turns, oldest first.
 Each a plist: :time, :kind (`session' or `reply'), :text.")
-
-(defvar-local vigil--transcript-read 0
-  "In a buffer holding a transcript: how many bytes of it were read.")
 
 (defvar-local vigil--transcript nil
   "The transcript the reports name: Claude Code's own record of the session.")
@@ -914,110 +914,31 @@ the calls of that turn, and among all the agent's calls."
                                          (funcall span (1+ first) (1+ last) (length order)))
                                (funcall span (1+ first) (1+ last) (length order)))))))))
 
-(defcustom vigil-transcript-limit (* 256 1024 1024)
-  "The biggest transcript read for the context of calls, in bytes.
-A bigger one is not read, and its calls' context is not shown."
-  :type 'integer
-  :group 'vigil)
-
-(defun vigil--forget-transcript ()
-  "Let go of what was read of this buffer's transcripts, its subagents' too."
-  (when (stringp vigil--transcript)
-    (let ((prefix (concat " *vigil transcript "
-                          (file-name-sans-extension vigil--transcript))))
-      (dolist (buffer (buffer-list))
-        (when (string-prefix-p prefix (buffer-name buffer))
-          (kill-buffer buffer))))))
-
-(defun vigil--transcript-buffer (file)
-  "A buffer holding FILE, a transcript, as far as it has been written.
-Kept, and only what was written since read again, as a transcript grows.
-Nil if FILE is over `vigil-transcript-limit'."
-  (let ((size (file-attribute-size (file-attributes file))))
-    (and (numberp size) (<= size vigil-transcript-limit)
-         (vigil--transcript-read-into
-          (get-buffer-create (concat " *vigil transcript " file "*")) file size))))
-
-(defun vigil--transcript-read-into (buffer file size)
-  "BUFFER, holding FILE's whole lines up to SIZE bytes, read as bytes.
-Only what it did not hold yet is read; a line still being written is left
-for the next time."
-  (with-current-buffer buffer
-    (let ((inhibit-read-only t))
-      (when (or (< size vigil--transcript-read) enable-multibyte-characters)
-        (set-buffer-multibyte nil)
-        (erase-buffer)
-        (setq vigil--transcript-read 0))
-      (when (> size vigil--transcript-read)
-        (goto-char (point-max))
-        (let ((start (point)))
-          (insert-file-contents-literally file nil vigil--transcript-read size)
-          (goto-char (point-max))
-          (if (search-backward "\n" start t)
-              (delete-region (1+ (point)) (point-max))
-            (delete-region start (point-max)))
-          (setq vigil--transcript-read (+ vigil--transcript-read
-                                          (- (point-max) start)))))))
-  buffer)
+(defun vigil--transcript-of (call agent)
+  "The file that holds the conversation CALL was made in, AGENT's; or nil.
+A subagent's call, its subagent's: it has a conversation of its own."
+  (when-let* (((buffer-live-p agent))
+              (main (buffer-local-value 'vigil--transcript agent))
+              ((stringp main)))
+    (if-let* ((sub (vigil-call-agent call)))
+        (or (let ((subagent (gethash sub (buffer-local-value 'vigil--subagents agent))))
+              (and subagent (vigil-subagent-transcript subagent)))
+            (expand-file-name (format "subagents/agent-%s.jsonl" sub)
+                              (file-name-sans-extension main)))
+      main)))
 
 (defun vigil--context (call agent)
   "How many tokens of context AGENT's model had read when it made CALL.
 What the request that made it was given, from scratch or from the cache,
-as the call's own report says, or else as Claude Code's transcript has it;
-nil where that is not known.  A subagent's call, its subagent's: in a
-context of its own."
-  (if (not (vigil-call-p call))
-      (vigil--context-from-transcript call agent)
-    ;; Found in the transcript once, and kept: every row of a turn asks,
-    ;; each time it is drawn.
+as the call's own report says, or else as Claude Code's transcript has it
+\(vigil-tokens.el); nil where that is not known.  A subagent's call, its
+subagent's: in a context of its own."
+  (when (vigil-call-p call)
+    ;; Found once, and kept: every row of a turn asks, each time it is drawn.
     (or (vigil-call-context call)
         (setf (vigil-call-context call)
-              (vigil--context-from-transcript call agent)))))
-
-(defun vigil--context-from-transcript (call agent)
-  "The tokens of context AGENT's transcript says CALL was made in, or nil."
-  (when-let* (((vigil-call-p call))
-              (id (vigil-call-id call))
-              ((stringp id))
-              ((buffer-live-p agent))
-              (main (buffer-local-value 'vigil--transcript agent))
-              ((stringp main))
-              (file (if-let* ((sub (vigil-call-agent call)))
-                        (or (let ((subagent (gethash sub (buffer-local-value
-                                                          'vigil--subagents agent))))
-                              (and subagent (vigil-subagent-transcript subagent)))
-                            (expand-file-name (format "subagents/agent-%s.jsonl" sub)
-                                              (file-name-sans-extension main)))
-                      main))
-              ((file-readable-p file))
-              (transcript (vigil--transcript-buffer file)))
-    (with-current-buffer transcript
-      (save-excursion
-        (goto-char (point-max))
-        ;; The call's id is in other entries too: the last that is the
-        ;; model's message, with what its request used.
-        (let ((needle (format "\"type\":\"tool_use\",\"id\":\"%s\"" id))
-              (tokens nil))
-          (while (and (not tokens) (search-backward needle nil t))
-            (let* ((entry (ignore-errors
-                            (json-parse-string
-                             (decode-coding-string
-                              (buffer-substring (line-beginning-position) (line-end-position))
-                              'utf-8)
-                             :object-type 'alist :null-object nil :false-object nil)))
-                   (usage (and (equal (alist-get 'type entry) "assistant")
-                               (alist-get 'usage (alist-get 'message entry)))))
-              (when usage
-                (setq tokens (+ (or (alist-get 'input_tokens usage) 0)
-                                (or (alist-get 'cache_creation_input_tokens usage) 0)
-                                (or (alist-get 'cache_read_input_tokens usage) 0))))))
-          tokens)))))
-
-(defun vigil--tokens (n)
-  "N tokens, shortly: 950, 55k, 1.2M."
-  (cond ((< n 1000) (format "%d" n))
-        ((< n 1000000) (format "%dk" (round n 1000)))
-        (t (format "%.1fM" (/ n 1e6)))))
+              (vigil-tokens-context-at (vigil--transcript-of call agent)
+                                       (vigil-call-id call))))))
 
 (defun vigil--header (item calls agent)
   "The header line of a buffer showing ITEM, AGENT's: what it is, when and where.
@@ -1035,7 +956,7 @@ Its keys are in the mode line, out of the way: see `vigil--footer'."
                  (t (list "Subagent" (vigil--subagent-status item))))
            (and calls (vigil--whereabouts calls agent))
            (when-let* ((tokens (and call (vigil--context call agent))))
-             (list (concat (vigil--tokens tokens) " context")))
+             (list (concat (vigil-tokens-said tokens) " context")))
            (and (stringp cwd) (list (abbreviate-file-name cwd))))))
     ;; A header line reads `%' as a construct of its own.
     (string-replace "%" "%%" (string-join (delq nil pieces) "  ·  "))))
@@ -1083,6 +1004,16 @@ Its keys are in the mode line, out of the way: see `vigil--footer'."
              (when face (put-text-property beg end 'face face)))))
       (ansi-color-apply-on-region (point-min) (point-max)))
     (buffer-string)))
+
+(defun vigil--printed (text command)
+  "TEXT, what COMMAND printed, with faces: its terminal colours'.
+Or, where COMMAND only printed a file and coloured nothing, those of the
+file's mode, as a file read is shown."
+  (if-let* (((not (string-search "\e[" text)))
+            (file (ignore-errors (vigil-purpose-printed-file command)))
+            (mode (vigil-command-mode-for file text)))
+      (vigil-command-fontify text mode)
+    (vigil--colours text)))
 
 (defvar vigil-explain-commands nil
   "Whether a command being inspected says what its programs and options are.
@@ -1136,7 +1067,7 @@ with the scripts it names, read against DIRECTORY, with `vigil-show-scripts'."
       (let ((out (alist-get 'stdout response))
             (err (alist-get 'stderr response)))
         (when (and (stringp out) (> (length out) 0))
-          (insert (vigil--colours out) "\n"))
+          (insert (vigil--printed out command) "\n"))
         (when (and (stringp err) (> (length err) 0))
           (insert (propertize (ansi-color-filter-apply err) 'face 'error) "\n"))
         (when (alist-get 'interrupted response)
@@ -1262,12 +1193,10 @@ A text file highlighted in its mode; an image, as the image."
   (let* ((file (alist-get 'file_path input))
          (read (and (consp response) (alist-get 'file response)))
          (content (and (consp read) (alist-get 'content read)))
-         (mode (and (stringp file) (assoc-default file auto-mode-alist #'string-match))))
+         (mode (vigil-command-mode-for file content)))
     (insert (propertize (or file "") 'face 'bold) "\n\n")
     (cond ((stringp content)
-           (insert (if (and (symbolp mode) (fboundp mode))
-                       (vigil-command-fontify content mode)
-                     content)))
+           (insert (vigil-command-fontify content mode)))
           ((and (consp read) (stringp (alist-get 'base64 read)))
            (vigil--insert-image read))
           (t (vigil--insert-json response)))))
@@ -1754,7 +1683,8 @@ Relative names are read against DIRECTORY.  Each name is asked about once."
   "Not reported by hooks, and so not here: the system prompt, CLAUDE.md and
 memory files, the summary a compaction leaves (a session start marked
 \"compact\" is where one happened), and the agent's own words between
-tool calls.  Claude Code's transcript has all of it; it is not read here."
+tool calls.  Claude Code's transcript has all of it: how many tokens each
+call came to is read from there and said beside it, and no more."
   "What the context buffer says it cannot show.")
 
 (defvar vigil-context-mode-map
@@ -1848,8 +1778,22 @@ Oldest first.  CHILDREN, for a subagent, are its calls in the same shape."
                  vigil--subagents)))
     (sort (nreverse entries) (lambda (a b) (< (car a) (car b))))))
 
-(defun vigil--context-insert (entry depth)
-  "Insert ENTRY, a heading and its body, DEPTH deep."
+(defun vigil--context-size (item ledger)
+  "How much of the context ITEM, a call, came to, as LEDGER has it: said, or \"\".
+What it was given and what it gave back, together."
+  (if-let* (((vigil-call-p item))
+            (ledger ledger)
+            (entry (gethash (vigil-call-id item) (vigil-tokens-ledger-calls ledger)))
+            (size (vigil-tokens-size entry))
+            ((>= size 0.5)))
+      (format "  %s%s" (vigil-tokens-said size)
+              (if (vigil-tokens-item-gone entry) ", since summarized away" ""))
+    ""))
+
+(defun vigil--context-insert (entry depth &optional ledger)
+  "Insert ENTRY, a heading and its body, DEPTH deep.
+With LEDGER, that of the conversation ENTRY is of, a call says how many
+tokens of the context it came to."
   (pcase-let ((`(,time ,key ,heading ,body ,item ,children) entry))
     (let ((start (point)))
       (insert (make-string depth ?*) " "
@@ -1857,6 +1801,7 @@ Oldest first.  CHILDREN, for a subagent, are its calls in the same shape."
               (if (or (vigil-call-p item) (vigil-subagent-p item))
                   (propertize (vigil--state item) 'face 'shadow)
                 "")
+              (propertize (vigil--context-size item ledger) 'face 'shadow)
               "\n")
       (put-text-property start (point) 'vigil-key key)
       (put-text-property start (point) 'vigil-item item)
@@ -1864,6 +1809,7 @@ Oldest first.  CHILDREN, for a subagent, are its calls in the same shape."
       (let ((text (funcall body)))
         (unless (equal text "")
           (insert (vigil--indent (string-remove-suffix "\n" text) depth) "\n")))
+      ;; A subagent's calls are in a context of its own: no size is said.
       (dolist (child children)
         (vigil--context-insert child (1+ depth))))))
 
@@ -1895,7 +1841,8 @@ Oldest first.  CHILDREN, for a subagent, are its calls in the same shape."
                  (and (re-search-backward "^\\*+ " nil t)
                       (get-text-property (point) 'vigil-key))))
          (agent vigil--context-agent)
-         (transcript (buffer-local-value 'vigil--transcript agent)))
+         (transcript (buffer-local-value 'vigil--transcript agent))
+         (ledger (vigil-tokens-ledger transcript)))
     (erase-buffer)
     (insert (propertize (format "What %s has been given, oldest first, as its hooks report it.\n"
                                 (or vigil--context-title (buffer-name agent)))
@@ -1906,9 +1853,22 @@ Oldest first.  CHILDREN, for a subagent, are its calls in the same shape."
       (insert-text-button transcript 'action (lambda (_) (find-file-read-only transcript))
                           'follow-link t)
       (insert "\n"))
+    (when-let* ((ledger ledger)
+                (items (vigil-tokens-items ledger)))
+      (insert (propertize
+               (format "In its context now, %s tokens: %s.\n"
+                       (vigil-tokens-said (vigil-tokens-sum items))
+                       (mapconcat (pcase-lambda (`(,sector . ,tokens))
+                                    (format "%s %s"
+                                            (downcase (cadr (assq sector vigil-tokens-sectors)))
+                                            (vigil-tokens-said tokens)))
+                                  (sort (vigil-tokens-by-sector items)
+                                        (lambda (a b) (> (cdr a) (cdr b))))
+                                  ", "))
+               'face 'shadow)))
     (insert "\n")
     (dolist (entry (vigil--context-entries agent))
-      (vigil--context-insert entry 1))
+      (vigil--context-insert entry 1 ledger))
     (vigil--link-files (point-min) (point-max)
                                (buffer-local-value 'default-directory agent))
     (outline-hide-sublevels 1)
@@ -2122,7 +2082,7 @@ For a buffer attached to one of cooked's hosted sessions; turned on by
 
 (defun vigil--reset ()
   "Start this buffer's record of calls, prompts and subagents afresh."
-  (vigil--forget-transcript)
+  (vigil-tokens-forget vigil--transcript)
   (setq vigil--calls (make-hash-table :test #'equal)
         vigil--prompts nil
         vigil--notes nil
@@ -2141,7 +2101,7 @@ For a buffer attached to one of cooked's hosted sessions; turned on by
   (when vigil--watch
     (ignore-errors (file-notify-rm-watch vigil--watch)))
   (when vigil--timer (cancel-timer vigil--timer))
-  (vigil--forget-transcript)
+  (vigil-tokens-forget vigil--transcript)
   (setq vigil--watch nil vigil--timer nil))
 
 (defun vigil--maybe-enable (&optional buffer)

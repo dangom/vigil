@@ -90,6 +90,59 @@
                  "osascript -l JavaScript <<'EOF'\nApplication('Notes').name()\nEOF")))
      (should (equal label "‹1› osascript, from its standard input")))))
 
+(ert-deftest vigil-command-takes-out-perl ()
+  "A Perl program is taken out wherever its option ends a cluster of letters,
+and highlighted inside its regular expressions, not as one string each."
+  (skip-unless (executable-find vigil-command-shfmt))
+  (vigil-command-tests--fresh
+   (let ((command "perl -0777 -i -pe 's/foo(\\d+)/bar$1/g' emacs/*.el && git diff --stat"))
+     (should (string-match-p "\\`perl -0777 -i -pe ‹1› emacs/\\*\\.el"
+                             (vigil-command-tests--shell command)))
+     (pcase-let ((`((,label . ,_)) (vigil-command-tests--blocks command)))
+       (should (equal label "‹1› perl -pe")))
+     (let* ((code (cdar (plist-get (vigil-command-tidy command) :blocks)))
+            (face (lambda (text)
+                    (get-text-property (string-match (regexp-quote text) code) 'face code))))
+       ;; What is matched is a string; the group around it is not.
+       (should (eq (funcall face "foo") 'font-lock-string-face))
+       (should-not (eq (funcall face "(") 'font-lock-string-face))
+       (should (funcall face "("))))
+   ;; `-E', and a heredoc on its standard input.
+   (pcase-let ((`((,label . ,_))
+                (vigil-command-tests--blocks "perl -MJSON::PP -E 'say 1' < x.json")))
+     (should (equal label "‹1› perl -E")))
+   (pcase-let ((`((,label . ,code))
+                (vigil-command-tests--blocks
+                 "perl - <<'EOF'\nmy @a=(1,2);foreach my $x (@a){print $x*2,\"\\n\";}\nEOF")))
+     (should (equal label "‹1› perl, from its standard input"))
+     ;; Laid out, where perltidy is here: a statement a line.
+     (when (executable-find "perltidy")
+       (should (string-match-p "\\`my @a = ( 1, 2 );\nforeach my \\$x (@a) {\n"
+                               (substring-no-properties code)))))
+   ;; A program that is nothing but substitutions: what is replaced and
+   ;; what replaces it, each as it reads in the file.
+   (let ((command (concat "perl -0pi -e 's/Home counts what waits there\\n  only while "
+                          "something does\\./Home says so (`r` \"refile\"),\\n  and counts "
+                          "only while something is there./; s|a/b|c|g' CHANGELOG.md")))
+     (pcase-let ((`((,_ . ,code)) (vigil-command-tests--blocks command)))
+       (should (equal (substring-no-properties code)
+                      (concat "s/\n"
+                              "Home counts what waits there\\n\n"
+                              "  only while something does\\.\n"
+                              "/\n"
+                              "Home says so (`r` \"refile\"),\\n\n"
+                              "  and counts only while something is there.\n"
+                              "/;\n"
+                              "s|a/b|c|g")))))
+   ;; Brackets, a delimiter escaped, and what is short left on its line.
+   (should (equal (vigil-command-format-perl "s{x{1,2}} {y}gx; s/a\\/b/\\n/")
+                  "s{x{1,2}} {y}gx;\ns/a\\/b/\\n/"))
+   ;; Anything else in it, and it is a program: perltidy's, or as given.
+   (should-not (vigil-command--perl-substitutions "print if /foo/; s/a/b/"))
+   (should-not (vigil-command--perl-substitutions "s/a/b/ if $x"))
+   ;; A Perl file is the same mode's, whatever Emacs would visit it in.
+   (should (eq (vigil-command--mode-for-file "x.pl") 'cperl-mode))))
+
 (ert-deftest vigil-command-takes-out-emacs-lisp ()
   (skip-unless (executable-find vigil-command-shfmt))
   (vigil-command-tests--fresh

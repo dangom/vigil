@@ -15,7 +15,9 @@
 ;; - where it is: its agent's buffer, its repository;
 ;; - what it built, from the snapshots kept of it (vigil-review.el);
 ;; - the commits made since it began;
-;; - what is changing now.
+;; - what is changing now;
+;; - what its context is made of, and what each prompt added to it
+;;   (vigil-tokens.el).
 ;;
 ;; It reads a session's reports by its name (vigil-survey.el), so it needs
 ;; no agent's buffer, and it only reads.
@@ -29,6 +31,7 @@
 (require 'vigil-survey)
 (require 'vigil-review)
 (require 'vigil-purpose)
+(require 'vigil-tokens)
 
 (defvar cooked-host-name)
 
@@ -74,6 +77,10 @@ are under their lines, folded.  \\<vigil-status-mode-map>\\[vigil-status-toggle-
 
 ;; How a command is shown.
 
+(defcustom vigil-status-context-biggest 20
+  "How many of the biggest things in a context its view lists."
+  :type 'integer)
+
 (defcustom vigil-status-tidy t
   "Whether a command is shown laid out to be read, where it is shown whole.
 Parsed and printed again by shfmt, its long chains broken, the programs
@@ -109,6 +116,8 @@ Nil to check none.  The command is given to it as text; nothing is run."
 (defvar-local vigil-status--live nil "What `vigil-status--read-live' last found.")
 (defvar-local vigil-status--wrote nil
   "The calls a snapshot says changed files: by its id, the snapshot kept after.")
+(defvar-local vigil-status--context nil
+  "What `vigil-status--read-context' last found: what the context is made of.")
 (defvar-local vigil-status--known nil "What git was already asked, by what was asked.")
 
 ;; How it is being looked at.
@@ -550,6 +559,45 @@ counting from 0."
       (list :base base :to to :changes changes :diffs diffs :latest latest :moved moved
             :time (float-time)))))
 
+;;;; Its context
+
+(defun vigil-status--prompt-said (session turn)
+  "What the report of TURN's prompt, of SESSION, says of its conversation.
+\(ID . FILE): the prompt's id there, and the file the conversation is kept
+in.  Read once."
+  (let ((name (vigil-survey-step-id (plist-get turn :prompt))))
+    (vigil-status--remember
+     (list 'prompt-said name)
+     (lambda ()
+       (when-let* ((directory (vigil-survey--directory session))
+                   (report (vigil-base-json-file (expand-file-name name directory))))
+         (cons (alist-get 'prompt_id report) (alist-get 'transcript_path report)))))))
+
+(defun vigil-status--read-context (session turns)
+  "What SESSION's conversation says of its context, TURNS being its turns.
+A plist, or nil where its file is not named or cannot be read, as pi's is
+not.  :ledger, as vigil-tokens.el reads the file the last prompt names;
+:turns, for each turn that added to it, (INDEX CONTEXT . ITEMS): the
+context its last request read, and what came in under its prompt, the
+oldest first.  What came in under a prompt that is none of TURNS' -- what
+a subagent handed back -- is the turn's before it."
+  (when-let* ((turns turns)
+              (file (cdr (vigil-status--prompt-said session (car (last turns)))))
+              (ledger (vigil-tokens-ledger file)))
+    (let ((ids (mapcar (lambda (turn)
+                         (cons (car (vigil-status--prompt-said session turn))
+                               (plist-get turn :index)))
+                       turns))
+          (index (plist-get (car turns) :index))
+          found)
+      (pcase-dolist (`(,prompt ,context . ,items) (vigil-tokens-by-prompt ledger))
+        (setq index (or (and (stringp prompt) (cdr (assoc prompt ids))) index))
+        (let ((entry (or (assq index found)
+                         (car (push (list index nil) found)))))
+          (when context (setf (cadr entry) context))
+          (setf (cddr entry) (append (cddr entry) items))))
+      (list :ledger ledger :turns (nreverse found)))))
+
 ;;;; Reading all of it
 
 (defun vigil-status--read ()
@@ -578,6 +626,7 @@ counting from 0."
             wrote)
           vigil-status--built (and span (vigil-status--read-built root span turns))
           vigil-status--live (and span (ignore-errors (vigil-status--read-live root span)))
+          vigil-status--context (ignore-errors (vigil-status--read-context session turns))
           vigil-status--commits (and root turns
                                      (vigil-status-commits
                                       root (plist-get (car turns) :start))))

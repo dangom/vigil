@@ -11,12 +11,14 @@
 ;; - things said shortly: a duration, a time, how a call went, what a
 ;;   command was for;
 ;; - a turn as a timeline;
+;; - a context as a bar: how much of it is of each sector (vigil-tokens.el);
 ;; - the lines of the lists: a prompt, a commit, a changed file;
 ;; - a command whole: laid out to be read (vigil-command.el), what
 ;;   shellcheck says of it, what it was for and what it goes by;
 ;; - a turn in full, and a diff;
 ;; - a subagent in full: what it was asked, did, changed and reported;
-;; - the views: status, prompts, answers, commands, subagents, changes, build.
+;; - the views: status, prompts, answers, commands, subagents, changes, build,
+;;   context.
 ;;
 ;; Everything here inserts at point or gives a string: which buffer, and
 ;; when, is vigil-status.el's to say.
@@ -27,6 +29,7 @@
 (require 'subr-x)
 (require 'vigil-ui)
 (require 'vigil-command)
+(require 'vigil-tokens)
 (require 'vigil-status-session)
 
 (declare-function vigil-fork-origin-said "vigil-fork")
@@ -240,6 +243,266 @@ The longest is `vigil-status-timeline-width' characters, and none is under one."
               (seq-remove (lambda (kind) (memq (car kind) '(web look wrote)))
                           vigil-status--timeline-kinds)
               "   ")))
+
+;;;; What a context is made of
+
+(defconst vigil-status--sector-looks
+  '((system "═" vigil-ui-dim)
+    (summary "▞" vigil-ui-busy)
+    (prompt "▌" vigil-ui-prompt)
+    (reply "▐" vigil-ui-reply)
+    (thinking "┄" vigil-ui-dim)
+    (read "░" vigil-ui-kind-read)
+    (edit "▓" vigil-ui-kind-edit)
+    (command "█" vigil-ui-kind-command)
+    (outside "▒" vigil-ui-kind-other)
+    (subagent "▚" vigil-ui-kind-subagent)
+    (harness "▄" vigil-ui-dim)
+    (other "▀" vigil-ui-kind-other))
+  "How each sector of a context is drawn: (SECTOR CHARACTER FACE).
+The sectors are `vigil-tokens-sectors'; a call's is drawn as its kind is in
+a timeline.  Each has a character of its own as well as a face.")
+
+(defun vigil-status--sector-mark (sector &optional count)
+  "The character SECTOR is drawn as, COUNT times, default once."
+  (let ((looks (or (assq sector vigil-status--sector-looks)
+                   (assq 'other vigil-status--sector-looks))))
+    (propertize (apply #'concat (make-list (or count 1) (nth 1 looks)))
+                'face (nth 2 looks))))
+
+(defun vigil-status--sector-name (sector)
+  "What SECTOR is called."
+  (or (nth 1 (assq sector vigil-tokens-sectors)) (symbol-name sector)))
+
+(defun vigil-status--sectors-bar (sums cells)
+  "SUMS, ((SECTOR . TOKENS) ...), as a bar CELLS characters long.
+Each sector is as much of the bar as it is of the whole, in SUMS' order; one
+that comes to under half a character is not drawn."
+  (let ((total (apply #'+ 0.0 (mapcar #'cdr sums))))
+    (if (or (<= total 0) (< cells 1))
+        ""
+      (let* ((shares (mapcar (pcase-lambda (`(,sector . ,tokens))
+                               (let ((exact (* cells (/ tokens total))))
+                                 (list sector (floor exact) (- exact (floor exact)))))
+                             sums))
+             (left (- cells (apply #'+ (mapcar #'cadr shares)))))
+        ;; What is left of the bar goes to those nearest another character.
+        (dolist (share (seq-take (sort (copy-sequence shares)
+                                       (lambda (a b) (> (nth 2 a) (nth 2 b))))
+                                 left))
+          (cl-incf (cadr share)))
+        (mapconcat (pcase-lambda (`(,sector ,count ,_))
+                     (vigil-status--sector-mark sector count))
+                   shares "")))))
+
+(defun vigil-status--sectors-bar-in-list (items most)
+  "ITEMS as a bar a list has it: as long as they are big, MOST being the most.
+The biggest is `vigil-status-timeline-width' characters."
+  (let ((sum (vigil-tokens-sum items)))
+    (if (or (<= sum 0) (<= most 0))
+        ""
+      (vigil-status--sectors-bar
+       (vigil-tokens-by-sector items)
+       (max 1 (round (* vigil-status-timeline-width (/ sum most))))))))
+
+(defun vigil-status--insert-sectors (sums width &optional under)
+  "Insert SUMS, ((SECTOR . TOKENS) ...), a line each, the biggest first.
+How it is drawn, how many tokens, how much of the whole, and what it is.
+With UNDER, a function of a sector that inserts what is of it, each line is
+its sector's own, and that is under it, folded, where nothing is shown
+beside the list."
+  (let* ((total (apply #'+ 0.0 (mapcar #'cdr sums)))
+         (sums (sort (copy-sequence sums) (lambda (a b) (> (cdr a) (cdr b)))))
+         (table (vigil-ui-table
+                 '((:title "") (:title "Sector") (:title "Tokens" :right t)
+                   (:title "Share" :right t) (:title "What" :flex t))
+                 (mapcar (pcase-lambda (`(,sector . ,tokens))
+                           (list (vigil-status--sector-mark sector)
+                                 (vigil-status--sector-name sector)
+                                 (vigil-tokens-said tokens)
+                                 (let ((share (* 100 (/ tokens (max total 1.0)))))
+                                   (if (< share 0.5) "<1%" (format "%d%%" (round share))))
+                                 (propertize (or (nth 2 (assq sector vigil-tokens-sectors)) "")
+                                             'face 'vigil-ui-dim)))
+                         sums)
+                 width))
+         (lines (cdr table)))
+    (insert (car table) "\n")
+    (pcase-dolist (`(,sector . ,_) sums)
+      (if (null under)
+          (insert (pop lines) "\n")
+        (insert (propertize (concat (pop lines) "\n")
+                            'vigil-status-sector sector 'vigil-status-heading t))
+        (unless vigil-status--detail
+          (let ((body (point)))
+            (funcall under sector)
+            (vigil-status--make-fold body (list 'sector sector) t)))))))
+
+(defun vigil-status--file-said (file)
+  "FILE as a list names it: from the session's repository, where it is in it."
+  (let ((root vigil-status--root))
+    (if (and root (file-name-absolute-p file)
+             (string-prefix-p (file-name-as-directory (expand-file-name root))
+                              (expand-file-name file)))
+        (file-relative-name file root)
+      (abbreviate-file-name file))))
+
+(defun vigil-status--carried (item &optional share)
+  "What ITEM of this session's context has come to, read by each request
+since it came in: said, or \"\" where no request has read it.  With SHARE,
+that part of it."
+  (if-let* ((ledger (plist-get vigil-status--context :ledger))
+            (carried (* (or share 1.0) (vigil-tokens-carried ledger item)))
+            ((>= carried 0.5)))
+      (vigil-tokens-said carried)
+    ""))
+
+(defun vigil-status--insert-items (items width &optional turns indent)
+  "Insert ITEMS of a context, a line each, as they are given.
+How many tokens each is, what that has come to with every request that
+read it since, of what sector, when it came in, and what it is.
+With TURNS, a hash table of the turn each came in under, that as well.  A
+call's line is its call's, and the line of one that read or wrote one file
+names the file.  INDENT spaces come before each, default 2."
+  (vigil-ui-insert-table
+   `((:title "Tokens" :right t) (:title "Carried" :right t) (:title "") (:title "Sector")
+     ,@(and turns '((:title "#" :right t)))
+     (:title "When") (:title "What" :flex t))
+   (mapcar (lambda (item)
+             `(,(vigil-tokens-said (vigil-tokens-size item))
+               ,(vigil-status--carried item)
+               ,(vigil-status--sector-mark (vigil-tokens-item-sector item))
+               ,(vigil-status--sector-name (vigil-tokens-item-sector item))
+               ,@(and turns
+                      (list (if-let* ((index (gethash item turns)))
+                                (number-to-string index)
+                              "")))
+               ,(if (vigil-tokens-item-time item)
+                    (vigil-status--clock (vigil-tokens-item-time item))
+                  "")
+               ,(concat (or (vigil-tokens-item-what item) "")
+                        (if (vigil-tokens-item-gone item)
+                            (propertize "  since summarized away" 'face 'vigil-ui-dim)
+                          ""))))
+           items)
+   (mapcar (lambda (item)
+             (append (and (vigil-tokens-item-name item) (vigil-tokens-item-id item)
+                          (list 'vigil-status-call (vigil-tokens-item-id item)))
+                     ;; One file: the line names it.  Of several, none.
+                     (when-let* ((files (vigil-tokens-item-files item))
+                                 ((null (cdr files))))
+                       (list 'vigil-status-path (car files)))
+                     (when-let* ((index (and turns (gethash item turns))))
+                       (list 'vigil-status-turn index))))
+           items)
+   width indent))
+
+(defun vigil-status--by-file (items)
+  "Those of ITEMS that name files, by the file: ((FILE TOKENS . ITEMS) ...).
+FILE is as `vigil-status--file-said' says it, so that a file is one however
+it was named.  TOKENS is what it came to: a thing that names several files
+is counted equally among them, which of them it is most of not being known.
+The file that came to most first, and each file's as ITEMS has them."
+  (let (files)
+    (dolist (item items)
+      (when-let* ((names (delete-dups (mapcar #'vigil-status--file-said
+                                              (vigil-tokens-item-files item)))))
+        (dolist (name names)
+          (let ((entry (or (assoc name files)
+                           (car (push (list name 0.0) files)))))
+            (cl-incf (cadr entry) (/ (vigil-tokens-size item) (length names)))
+            (setf (cddr entry) (append (cddr entry) (list item)))))))
+    (sort files (lambda (a b) (> (cadr a) (cadr b))))))
+
+(defun vigil-status--insert-files (files width &optional turns indent)
+  "Insert FILES, as `vigil-status--by-file' gives them, a line each.
+How many tokens the file came to in all, what that has come to with every
+request that read it since, how many times, when, and with
+TURNS under which prompts.  Each line names its file."
+  (vigil-ui-insert-table
+   `((:title "Tokens" :right t) (:title "Carried" :right t) (:title "Times" :right t)
+     ,@(and turns '((:title "Prompts")))
+     (:title "When") (:title "File" :flex t))
+   (mapcar
+    (pcase-lambda (`(,file ,tokens . ,items))
+      (let ((times (delq nil (mapcar #'vigil-tokens-item-time items)))
+            (under (and turns
+                        (sort (delete-dups (delq nil (mapcar (lambda (item)
+                                                               (gethash item turns))
+                                                             items)))
+                              #'<)))
+            (some (lambda (said rest)
+                    (concat (string-join said ", ")
+                            (if (> rest 0) (format ", and %d more" rest) "")))))
+        `(,(vigil-tokens-said tokens)
+          ;; Shared among the files a thing names, as its tokens are.
+          ,(let ((ledger (plist-get vigil-status--context :ledger)))
+             (if ledger
+                 (vigil-tokens-said
+                  (cl-loop for item in items
+                           sum (/ (vigil-tokens-carried ledger item)
+                                  (max 1 (length (delete-dups
+                                                  (mapcar #'vigil-status--file-said
+                                                          (vigil-tokens-item-files item))))))))
+               ""))
+          ,(number-to-string (length items))
+          ,@(and turns
+                 (list (funcall some (mapcar #'number-to-string (seq-take under 6))
+                                (- (length under) 6))))
+          ,(funcall some (mapcar #'vigil-status--clock (seq-take times 3))
+                    (- (length times) 3))
+          ,file)))
+    files)
+   (mapcar (pcase-lambda (`(,file ,_ . ,items))
+             (append (list 'vigil-status-path file)
+                     ;; The prompt it was last read or written under.
+                     (when-let* ((index (and turns (gethash (car (last items)) turns))))
+                       (list 'vigil-status-turn index))))
+           files)
+   width indent))
+
+(defun vigil-status--insert-sector (sector items width &optional turns indent)
+  "Insert what is of SECTOR among ITEMS, things in a context.
+The files it read or wrote, where it names any: each with when, and with
+TURNS under which prompts.  Then each thing, the biggest first.  INDENT
+spaces come before each line, default 2."
+  (let* ((indent (or indent 2))
+         (of (seq-filter (lambda (item) (eq (vigil-tokens-item-sector item) sector))
+                         items))
+         (files (vigil-status--by-file of))
+         (label (lambda (text)
+                  (insert (propertize (concat (make-string indent ?\s) text "\n")
+                                      'face 'vigil-ui-dim)))))
+    (when files
+      (funcall label (format "By file: %s, the one that came to most first"
+                             (vigil-ui-plural (length files) "file")))
+      (vigil-status--insert-files files width turns (+ indent 2))
+      (funcall label (format "Each: %s, the biggest first"
+                             (vigil-ui-plural (length of) "thing"))))
+    (vigil-status--insert-items (vigil-status--biggest of (length of)) width turns
+                                (+ indent (if files 2 0)))))
+
+(defun vigil-status--context-turns ()
+  "The turn each thing in this session's context came in under: a hash table."
+  (let ((of (make-hash-table :test #'eq)))
+    (pcase-dolist (`(,index ,_ . ,items) (plist-get vigil-status--context :turns))
+      (dolist (item items) (puthash item index of)))
+    of))
+
+(defun vigil-status--biggest (items count)
+  "The COUNT biggest of ITEMS, the biggest first; those of no size left out."
+  (seq-take (sort (seq-filter (lambda (item) (>= (vigil-tokens-size item) 0.5)) items)
+                  (lambda (a b) (> (vigil-tokens-size a) (vigil-tokens-size b))))
+            count))
+
+(defun vigil-status--summary-said (summary)
+  "SUMMARY, one time a conversation was summarized, in a few words."
+  (format "summarized at %s, from %s to %s"
+          (if (plist-get summary :time) (vigil-status--clock (plist-get summary :time)) "?")
+          (vigil-tokens-said (or (plist-get summary :before) 0))
+          (if (plist-get summary :after)
+              (vigil-tokens-said (plist-get summary :after))
+            "what the next request will say")))
 
 ;;;; The lines of a list
 
@@ -594,6 +857,11 @@ Each line knows its file and which line of it it is."
                                                  :key (lambda (s) (plist-get s :status))))
                                "   " (propertize "u" 'face 'vigil-ui-key)
                                (propertize " lists them" 'face 'vigil-ui-dim))))
+         ("Context" . ,(when-let* ((ledger (plist-get vigil-status--context :ledger)))
+                         (concat
+                          (format "%s tokens" (vigil-tokens-said (vigil-tokens-now ledger)))
+                          "   " (propertize "x" 'face 'vigil-ui-key)
+                          (propertize " says of what" 'face 'vigil-ui-dim))))
          ("Working on" . ,(and objective
                                (format "%s  (%d of %d done)" (plist-get objective :text)
                                        (plist-get objective :done)
@@ -892,6 +1160,86 @@ Those that only looked are left out unless asked for."
                        vigil-status-changelog)
                'face 'vigil-ui-dim)))))
 
+(defun vigil-status--insert-context ()
+  "Insert the context view: what the agent's context is made of, and how it grew.
+Of what sectors it is now, each with what is of it beside the list or under
+its line; what each prompt added, the last first, with where it was
+summarized; and the biggest things in it."
+  (let* ((ledger (plist-get vigil-status--context :ledger))
+         (width (vigil-ui-width)))
+    (if (null ledger)
+        (insert "Nothing is known of this session's context: its reports name no file of its
+conversation that can be read.  Claude Code's is read; pi's is not.\n")
+      (let* ((items (vigil-tokens-items ledger))
+             (sums (vigil-tokens-by-sector items))
+             (added (plist-get vigil-status--context :turns))
+             (summaries (reverse (vigil-tokens-ledger-summaries ledger)))
+             (turns (reverse vigil-status--turns)) ; the last first
+             (most (apply #'max 0.0 (mapcar (lambda (entry) (vigil-tokens-sum (cddr entry)))
+                                            added)))
+             (of (vigil-status--context-turns)))
+        (vigil-ui-sheet
+         `(("Context" . ,(format "%s tokens now" (vigil-tokens-said (vigil-tokens-sum items))))
+           ("Summarized" . ,(and summaries
+                                 (string-join
+                                  (mapcar (lambda (summary)
+                                            (string-remove-prefix
+                                             "summarized "
+                                             (vigil-status--summary-said summary)))
+                                          summaries)
+                                  "; ")))
+           ("Carried" . ,(let ((requests (vigil-tokens-ledger-requests ledger)))
+                           (and (> requests 0)
+                                (format "%s tokens read, over %s: each thing, by each request made while it was in"
+                                        (vigil-tokens-said
+                                         (vigil-tokens-carried-sum
+                                          ledger (vigil-tokens-items ledger t)))
+                                        (vigil-ui-plural requests "request")))))
+           ("Counted" . ,(propertize
+                          "each request's context, and what the agent wrote; what came in between is shared out by its length"
+                          'face 'vigil-ui-dim))))
+        (insert "\n  " (vigil-status--sectors-bar sums (max 10 (- width 4))) "\n\n")
+        (vigil-status--insert-sectors
+         sums width
+         (lambda (sector) (vigil-status--insert-sector sector items width of 4)))
+        (vigil-ui-heading "By prompt" "what each added, the last first")
+        (pcase-let ((`(,header . ,lines)
+                     (vigil-ui-table
+                      '((:title "#" :right t) (:title "When") (:title "Context" :right t)
+                        (:title "Added" :right t) (:title "Of what") (:title "Prompt" :flex t))
+                      (mapcar
+                       (lambda (turn)
+                         (let ((entry (assq (plist-get turn :index) added)))
+                           (list (propertize (number-to-string (plist-get turn :index))
+                                             'face 'vigil-ui-strong)
+                                 (vigil-status--clock (plist-get turn :start))
+                                 (if (cadr entry) (vigil-tokens-said (cadr entry)) "")
+                                 (if entry
+                                     (concat "+" (vigil-tokens-said
+                                                  (vigil-tokens-sum (cddr entry))))
+                                   "")
+                                 (vigil-status--sectors-bar-in-list (cddr entry) most)
+                                 (or (vigil-survey-step-text (plist-get turn :prompt)) ""))))
+                       turns)
+                      width)))
+          (insert header "\n")
+          (dolist (turn turns)
+            ;; Summarized under this prompt or after it: before the next.
+            (while (and summaries
+                        (>= (or (plist-get (car (last summaries)) :time) 0)
+                            (plist-get turn :start)))
+              (insert (propertize
+                       (format "      %s\n"
+                               (vigil-status--summary-said (car (last summaries))))
+                       'face 'vigil-ui-busy))
+              (setq summaries (butlast summaries)))
+            (insert (apply #'propertize (concat (pop lines) "\n")
+                           (vigil-status--turn-properties turn)))))
+        (let ((biggest (vigil-status--biggest items vigil-status-context-biggest)))
+          (vigil-ui-heading "The biggest in it now"
+                            (format "%d of %d" (length biggest) (length items)))
+          (vigil-status--insert-items biggest width of))))))
+
 ;;;; A subagent, and the list of them
 
 (defun vigil-status--subagent-state (subagent)
@@ -1039,6 +1387,176 @@ What each did is beside the list, with the detail; else under its line."
       (insert "\n" (propertize "# is the prompt it was launched under.\n"
                                'face 'vigil-ui-dim)))))
 
+;;;; What the commands used, and how often
+
+(defvar vigil-status--uses-known (make-hash-table :test #'equal)
+  "What each command uses, by its text: see `vigil-purpose-uses'.")
+
+(defun vigil-status--rows-took (rows)
+  "How long ROWS, each (TURN . CALL), took in all, in seconds."
+  (cl-loop for (_ . call) in rows sum (or (vigil-status--took call) 0)))
+
+(defun vigil-status--uses (call &optional leading)
+  "What the command CALL used, as `vigil-purpose-uses' names it.
+With LEADING, only what led: not what was only given another's output."
+  (when-let* ((command (vigil-survey-step-command call))
+              ((stringp command)))
+    (vigil-command-remember vigil-status--uses-known (cons command leading)
+                            (lambda () (vigil-purpose-uses command leading)))))
+
+(defun vigil-status--led (name rows)
+  "Those of ROWS, commands that used the program NAME, that it led."
+  (seq-filter (lambda (row) (member name (vigil-status--uses (cdr row) t))) rows))
+
+(defun vigil-status--programs ()
+  "What this session's commands used: ((NAME . ROWS) ...).
+NAME is a program, or a script one was given, as `vigil-purpose-uses' names
+it; ROWS are the commands that used it, each (TURN . CALL), as they ran.  The
+most used first, or with `vigil-status--by-duration' the one that led the
+commands that took longest; among equals, the one used first."
+  (let ((of (make-hash-table :test #'equal))
+        (names nil))
+    (dolist (turn vigil-status--turns)
+      (dolist (call (plist-get turn :calls))
+        (when (eq (vigil-survey-step-kind call) 'command)
+          (dolist (name (vigil-status--uses call))
+            (unless (gethash name of) (push name names))
+            (push (cons turn call) (gethash name of))))))
+    (let ((entries (mapcar (lambda (name) (cons name (reverse (gethash name of))))
+                           (nreverse names)))
+          (measure (if vigil-status--by-duration
+                       (lambda (entry)
+                         (vigil-status--rows-took
+                          (vigil-status--led (car entry) (cdr entry))))
+                     (lambda (entry) (length (cdr entry))))))
+      ;; `sort' keeps equals in the order they were in.
+      (sort entries (lambda (a b) (> (funcall measure a) (funcall measure b)))))))
+
+(defun vigil-status--program-where (name)
+  "Where the program or script NAME is now, as a list says it; \"\" if nowhere.
+On the path, or a file of this session's repository."
+  (if-let* ((file (or (and (not (string-search "/" name)) (executable-find name))
+                      (when-let* ((root vigil-status--root)
+                                  (file (expand-file-name name root))
+                                  ((file-regular-p file)))
+                        file))))
+      (vigil-status--file-said file)
+    ""))
+
+(defun vigil-status--insert-program-commands (rows width &optional indent)
+  "Insert ROWS, the commands that used one program, the longest first."
+  (let ((rows (sort (copy-sequence rows)
+                    (lambda (a b) (> (or (vigil-status--took (cdr a)) 0)
+                                     (or (vigil-status--took (cdr b)) 0))))))
+    (vigil-ui-insert-table
+     '((:title "#" :right t) (:title "When") (:title "Took" :right t) (:title "")
+       (:title "Command" :flex t))
+     (mapcar (pcase-lambda (`(,turn . ,call))
+               (list (number-to-string (plist-get turn :index))
+                     (vigil-status--clock (vigil-survey-step-time call))
+                     (vigil-status--duration (vigil-status--took call))
+                     (vigil-status--state-said call)
+                     (vigil-status--call-said call)))
+             rows)
+     (mapcar (pcase-lambda (`(,turn . ,call))
+               (list 'vigil-status-call (vigil-survey-step-id call)
+                     'vigil-status-turn (plist-get turn :index)))
+             rows)
+     width indent)))
+
+(defun vigil-status--measures (rows)
+  "ROWS, calls each (TURN . CALL), in four cells: how many, how long in all,
+how long each on average, and the longest."
+  (let ((took (delq nil (mapcar (lambda (row) (vigil-status--took (cdr row))) rows))))
+    (list (number-to-string (length rows))
+          (if took (vigil-status--duration (apply #'+ took)) "")
+          (if took (vigil-status--duration (/ (apply #'+ took) (length took))) "")
+          (if took (vigil-status--duration (apply #'max took)) ""))))
+
+(defun vigil-status--insert-programs ()
+  "Insert the programs view: what the session's commands used, how often.
+Each program, and each script one was given: in how many commands, how long
+the ones it led took and how much of all the time that is, how long all of
+them took, on average and at most, how many failed, and where it is.  Under its line or beside the list, the commands that used it.  Then the
+agent's own tools, counted the same way."
+  (let* ((entries (vigil-status--programs))
+         (width (vigil-ui-width))
+         (commands nil) (calls nil))
+    (dolist (turn vigil-status--turns)
+      (dolist (call (plist-get turn :calls))
+        (push (cons turn call) calls)
+        (when (eq (vigil-survey-step-kind call) 'command)
+          (push (cons turn call) commands))))
+    (let ((total (vigil-status--rows-took commands)))
+      (vigil-ui-sheet
+       `(("Programs" . ,(format "%d, in %s that took %s in all" (length entries)
+                                (vigil-ui-plural (length commands) "command")
+                                (vigil-status--duration total)))
+         ("Counted" . ,(propertize
+                        "a command once for each program it ran.  Led is the time of the commands a program led: where it was not only given another's output, as grep is in `make | grep'.  Took is the time of every command it was in"
+                        'face 'vigil-ui-dim))
+         ("Order" . ,(concat (if vigil-status--by-duration
+                                 "the one that led for longest first"
+                               "the most used first")
+                             "   " (propertize "D" 'face 'vigil-ui-key)
+                             (propertize " changes it" 'face 'vigil-ui-dim)))))
+      (insert "\n")
+      (pcase-let ((`(,header . ,lines)
+                   (vigil-ui-table
+                    '((:title "Uses" :right t) (:title "Led" :right t)
+                      (:title "Share" :right t) (:title "Took" :right t)
+                      (:title "Mean" :right t)
+                      (:title "Longest" :right t) (:title "Failed" :right t)
+                      (:title "Program") (:title "Where" :flex t))
+                    (mapcar
+                     (pcase-lambda (`(,name . ,rows))
+                       (pcase-let ((`(,uses ,took ,mean ,longest) (vigil-status--measures rows))
+                                   (failed (cl-count 'failed rows
+                                                     :key (lambda (row)
+                                                            (vigil-survey-step-status
+                                                             (cdr row))))))
+                         (list uses
+                               (let ((led (vigil-status--led name rows)))
+                                 (if led (vigil-status--duration (vigil-status--rows-took led)) ""))
+                               ;; Of all the commands' time, how much it led.
+                               (let ((led (vigil-status--rows-took
+                                           (vigil-status--led name rows))))
+                                 (if (and (> total 0) (> led 0))
+                                     (let ((share (* 100 (/ led (float total)))))
+                                       (if (< share 0.5) "<1%" (format "%d%%" (round share))))
+                                   ""))
+                               took mean longest
+                               (if (> failed 0)
+                                   (propertize (number-to-string failed) 'face 'vigil-ui-bad)
+                                 "")
+                               (propertize name 'face 'vigil-ui-strong)
+                               (propertize (vigil-status--program-where name)
+                                           'face 'vigil-ui-dim))))
+                     entries)
+                    width)))
+        (insert header "\n")
+        (pcase-dolist (`(,name . ,rows) entries)
+          (insert (propertize (concat (pop lines) "\n")
+                              'vigil-status-program name 'vigil-status-heading t))
+          (unless vigil-status--detail
+            (let ((body (point)))
+              (vigil-status--insert-program-commands rows width 4)
+              (vigil-status--make-fold body (list 'program name) t))))))
+    ;; The agent's own tools: a command is a call of one of them.
+    (let (tools)
+      (dolist (row (nreverse calls))
+        (let ((name (or (vigil-survey-step-name (cdr row)) "?")))
+          (push row (alist-get name tools nil nil #'equal))))
+      (setq tools (sort tools (lambda (a b) (> (length (cdr a)) (length (cdr b))))))
+      (vigil-ui-heading "The agent's tools" "every call, a command or not")
+      (vigil-ui-insert-table
+       '((:title "Calls" :right t) (:title "Took" :right t) (:title "Mean" :right t)
+         (:title "Longest" :right t) (:title "Tool" :flex t))
+       (mapcar (pcase-lambda (`(,name . ,rows))
+                 (append (vigil-status--measures rows) (list name)))
+               tools)
+       nil width))))
+
 ;;;; Which there are, and the lines above them
 
 (defconst vigil-status-views
@@ -1046,9 +1564,11 @@ What each did is beside the list, with the detail; else under its line."
     (prompts "P" "Prompts" vigil-status--insert-prompts)
     (answers "a" "Answers" vigil-status--insert-answers)
     (commands "c" "Commands" vigil-status--insert-commands)
+    (programs "m" "Programs" vigil-status--insert-programs)
     (subagents "u" "Subagents" vigil-status--insert-subagents)
     (changes "l" "Changes" vigil-status--insert-changes)
-    (build "b" "Build" vigil-status--insert-build))
+    (build "b" "Build" vigil-status--insert-build)
+    (context "x" "Context" vigil-status--insert-context))
   "The views of a session: each (VIEW KEY NAME DRAW).
 KEY shows it, NAME is what its tab says, and DRAW inserts it.")
 

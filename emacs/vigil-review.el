@@ -38,6 +38,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'diff-mode)
+(require 'vigil-base)
 (require 'vigil-snapshot)
 (require 'vigil-ui)
 
@@ -1013,8 +1014,7 @@ elsewhere in a repository, the session last at work in it.  With a prefix
 argument, CHOOSE the session and the beginning."
   (interactive "P")
   (let* ((root (or (vigil-git-root) (user-error "Not in a repository")))
-         (host (and (boundp 'cooked-host-name) (stringp cooked-host-name)
-                    cooked-host-name))
+         (host (vigil-base-session))
          (sessions (or (vigil-review-sessions root)
                        (user-error "No snapshot is kept of %s: see `vigil snapshots on'"
                                    (abbreviate-file-name root))))

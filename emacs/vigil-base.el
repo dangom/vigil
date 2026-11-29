@@ -16,6 +16,7 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'subr-x)
 
 (defgroup vigil nil
@@ -30,6 +31,45 @@
 Under $XDG_DATA_HOME/vigil, as the program has it."
   (expand-file-name (concat "vigil/" name)
                     (or (getenv "XDG_DATA_HOME") "~/.local/share")))
+
+;;;; Which session a buffer is of
+
+;; A session is a name: the one its agent's reports are kept under.  The
+;; hook is told it by whatever started the agent -- cooked's host, in
+;; COOKED_HOST_SESSION, or anything else, in VIGIL_SESSION -- and a buffer
+;; says it the same two ways.
+
+(defvar cooked-host-name)
+
+(defvar-local vigil-session nil
+  "The name of the session whose agent this buffer is of, where cooked says none.
+Set it in the buffer of an agent that no hosted session of cooked's holds --
+another terminal's -- and turn `vigil-mode' on there, to have that session's
+calls kept in it.  The agent's reports are under this name where the agent
+was started with VIGIL_SESSION set to it.")
+
+(defvar-local vigil-session-elsewhere nil
+  "Non-nil in a buffer that only keeps a session's calls.
+Its agent's conversation is not in this Emacs: in a terminal of its own.")
+
+(defun vigil-base-session (&optional buffer)
+  "The name of the session BUFFER is of, default the current one; or nil.
+What `vigil-session' names there, or else the hosted session of cooked's it
+is attached to."
+  (let* ((buffer (or buffer (current-buffer)))
+         (own (buffer-local-value 'vigil-session buffer))
+         (hosted (and (boundp 'cooked-host-name)
+                      (buffer-local-value 'cooked-host-name buffer))))
+    (cond ((stringp own) own)
+          ((stringp hosted) hosted))))
+
+(defun vigil-base-session-buffer (session)
+  "The buffer SESSION's agent is in, in this Emacs; or nil.
+Not one that only keeps its calls (`vigil-session-elsewhere')."
+  (cl-find-if (lambda (buffer)
+                (and (equal (vigil-base-session buffer) session)
+                     (not (buffer-local-value 'vigil-session-elsewhere buffer))))
+              (buffer-list)))
 
 ;;;; JSON
 

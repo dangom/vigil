@@ -232,10 +232,23 @@ and a reply.  Then a prompt: an edit, and a command still going."
       (goto-char (point-min))
       (search-forward "◆")
       (should (stringp (get-text-property (point) 'vigil-status-commit)))
-      ;; What acts on the agent's buffer says that there is none.
+      ;; What acts on the agent's conversation says that there is none here.
       (should (string-match-p "not open in this Emacs"
-                              (cadr (should-error (vigil-status-context)
-                                                  :type 'user-error)))))))
+                              (cadr (should-error (vigil-status-turn)
+                                                  :type 'user-error))))
+      ;; What only reads its reports needs none: they are read into a
+      ;; buffer that is no agent's.
+      (unwind-protect
+          (let ((context (save-window-excursion (vigil-status-context))))
+            (should (eq (buffer-local-value 'major-mode context) 'vigil-context-mode))
+            (should (equal (buffer-name context) "*context: proj.1*"))
+            (should (string-match-p "make test" (with-current-buffer context
+                                                  (buffer-string))))
+            (should (buffer-local-value 'vigil-session-elsewhere
+                                        (vigil--session-buffer "proj.1")))
+            (should-not (vigil-status--agent "proj.1"))
+            (kill-buffer context))
+        (when-let* ((kept (get-buffer "*vigil agent: proj.1*"))) (kill-buffer kept))))))
 
 (ert-deftest vigil-status-shows-what-is-changing-now ()
   "The changes view: the files that differ since the last prompt, the last
@@ -517,11 +530,17 @@ full in the buffer beside."
             (should (string-match-p "\\+1\\.0s +3\\.0s +command +Run the tests$" text))
             (should (string-match-p "^Reply\nThey pass\\.\n\nAll twelve\\.$" text)))
           ;; A call there is opened as one in the list is: here, with no
-          ;; agent's buffer, that is said.
+          ;; agent's buffer, from the session's reports.
           (goto-char (point-min))
           (search-forward "Run the tests")
           (should (equal (get-text-property (point) 'vigil-status-call) "c1"))
-          (should-error (vigil-status-act) :type 'user-error))
+          (unwind-protect
+              (save-window-excursion
+                (let ((shown (vigil-status-act)))
+                  (should (string-match-p "make test" (with-current-buffer shown
+                                                        (buffer-string))))
+                  (vigil-show-quit)))
+            (when-let* ((kept (get-buffer "*vigil agent: proj.1*"))) (kill-buffer kept))))
         ;; In the answers, the answer alone.
         (vigil-status-show-answers)
         (should-not (string-match-p "They pass" (buffer-string)))

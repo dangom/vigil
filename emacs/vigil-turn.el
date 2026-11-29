@@ -30,8 +30,6 @@
 (require 'vigil-transcript)
 
 (declare-function cooked-annotation-beg "cooked-annotate")
-(declare-function cooked-popup-buffer "cooked-popup")
-(declare-function cooked-popup-mode "cooked-popup")
 
 (defvar-local vigil-turn-agent nil "The agent buffer this turn is of.")
 (defvar-local vigil-turn-turn nil
@@ -196,7 +194,7 @@ On `post-command-hook'."
     (define-key map (kbd "o") #'vigil-turn-goto)
     (define-key map (kbd "]") #'vigil-turn-next)
     (define-key map (kbd "[") #'vigil-turn-previous)
-    (define-key map [remap cooked-popup-quit] #'vigil-popup-quit)
+    (vigil-show-remap-quit map #'vigil-popup-quit)
     map)
   "Keys of `vigil-turn-mode'.")
 
@@ -238,8 +236,8 @@ On `post-command-hook'."
                           (forward-line 1))))))
             (when at (goto-char at))))
         (setq vigil-turn--current (tabulated-list-get-id))
-        (cooked-popup-mode 1)))
-    (cooked-popup-buffer buffer)
+        (vigil-show-mode 1)))
+    (vigil-show-buffer buffer)
     (with-current-buffer buffer
       (when vigil-turn--current
         (vigil--follow vigil-turn--current agent)))

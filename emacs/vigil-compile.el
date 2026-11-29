@@ -38,10 +38,7 @@
 (require 'vigil)
 
 (declare-function cooked-run-buffer "cooked-run")
-(declare-function cooked-popup-quit "cooked-popup")
-(declare-function cooked-popup-showing-p "cooked-popup")
 (declare-function vigil-popup-quit "vigil-transcript")
-(declare-function cooked-popup-frame "cooked-popup")
 (declare-function cooked-run-live-p "cooked-run")
 
 (defgroup vigil-compile nil
@@ -108,14 +105,14 @@ A run that was once inspected in the pop-up keeps the pop-up's keys, and
 its `q' closes the pop-up: nothing, when the run is in a window beside the
 list of what is running, or under the agent."
   (interactive)
-  (if (and (fboundp 'cooked-popup-showing-p)
-           (cooked-popup-showing-p (current-buffer))
+  (if (and (vigil-show-showing-p (current-buffer))
+           ;; Shown in a window, which is this one; or in the pop-up's frame.
            (or (not (display-graphic-p))
-               (and (fboundp 'cooked-popup-frame)
-                    (eq (selected-frame) (cooked-popup-frame)))))
+               (not (vigil-show-cooked-p))
+               (eq (selected-frame) (vigil-show-frame))))
       (if (and (bound-and-true-p vigil-popup-mode) (fboundp 'vigil-popup-quit))
           (vigil-popup-quit)
-        (cooked-popup-quit))
+        (vigil-show-quit))
     (quit-window)))
 
 (defun vigil-compile--setup ()

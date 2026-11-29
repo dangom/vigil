@@ -170,7 +170,7 @@ Nil if SESSION has nothing to show."
 
 (defun vigil-graph--read-session ()
   "The session to graph: this buffer's, or one asked for."
-  (or (and (boundp 'cooked-host-name) (stringp cooked-host-name) cooked-host-name)
+  (or (vigil-base-session)
       (let ((sessions (vigil-survey-sessions)))
         (unless sessions (user-error "vigil: no session has reported anything"))
         (completing-read "Graph the session: " sessions nil t))))

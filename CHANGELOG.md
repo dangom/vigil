@@ -12,6 +12,24 @@ The version is in three places, kept the same: here, `VIGIL_VERSION` in `bin/vig
 
 ## [Unreleased]
 
+### Added
+
+- vigil works without cooked. Every file loads in an Emacs that has nothing of it, and
+  a session whose agent runs in any other terminal, started with `VIGIL_SESSION` set, is
+  shown by `M-x vigil` as any is. A call opens from a list where the agent is in no
+  buffer: the session's reports are read into a buffer of their own
+  (`vigil-agent-buffer`), and the call is shown in a window where there is no pop-up
+  frame. `X`, the context entry by entry, works the same way.
+- `vigil-session`: a buffer that names a session is its agent's, as one attached to a
+  hosted session of cooked's is. For another terminal inside Emacs.
+- `vigil-show.el`: how vigil shows a buffer over what is there. cooked's pop-up where it
+  can be loaded, a window where it cannot.
+
+### Changed
+
+- From `M-x vigil`, opening a call or the context of a session that is not open in this
+  Emacs shows it, where it said the session was not open.
+
 ## [0.11.0] - 2026-11-29
 
 ### Added

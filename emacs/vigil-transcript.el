@@ -397,7 +397,7 @@ the call that launched it.  Nil if there is none."
   "The row of WINDOW to show a line on so that the pop-up does not cover it.
 The middle of the larger part of WINDOW above or below the pop-up; nil, for
 its middle, where the pop-up is not over it or leaves no room."
-  (let ((popup (and (fboundp 'cooked-popup-frame) (cooked-popup-frame))))
+  (let ((popup (vigil-show-frame)))
     (when (and (frame-live-p popup)
                (eq (frame-parent popup) (window-frame window)))
       (pcase-let* ((`(,left ,top ,right ,bottom) (window-inside-pixel-edges window))
@@ -451,7 +451,7 @@ Before calls were followed in it: see `vigil-follow-calls'."
   (interactive)
   (let ((saved vigil--follow-saved))
     (setq vigil--follow-saved nil)
-    (cooked-popup-quit)
+    (vigil-show-quit)
     (pcase-let ((`(,window ,start ,point ,at-end) saved))
       (when (window-live-p window)
         (if at-end
@@ -471,7 +471,7 @@ By default, the call being inspected."
     (unless annotation
       (user-error "This call is not marked in the conversation"))
     (setq vigil--follow-saved nil)
-    (cooked-popup-quit)
+    (vigil-show-quit)
     (pop-to-buffer agent)
     (goto-char (cooked-annotation-beg annotation))
     (recenter)
@@ -658,7 +658,7 @@ everything."
 ;;;; Joining vigil.el
 
 (define-key vigil-popup-mode-map (kbd "o") #'vigil-goto-call)
-(define-key vigil-popup-mode-map [remap cooked-popup-quit] #'vigil-popup-quit)
+(vigil-show-remap-quit vigil-popup-mode-map #'vigil-popup-quit)
 (define-key vigil-context-mode-map (kbd "o") #'vigil-context-goto)
 (define-key vigil-mode-map (kbd "C-c C-f") #'vigil-focus-mode)
 

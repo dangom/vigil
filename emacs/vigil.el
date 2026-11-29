@@ -2,7 +2,7 @@
 
 ;; Author: Daniel Gomez
 ;; Version: 0.11.0
-;; Package-Requires: ((emacs "29.1") (cooked "1.0"))
+;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: tools, processes
 
 ;;; Commentary:
@@ -73,7 +73,7 @@
 (require 'tabulated-list)
 (require 'ansi-color)
 (require 'diff-mode)
-(require 'cooked-popup)
+(require 'vigil-show)
 (require 'json)
 (require 'outline)
 (require 'vigil-base)
@@ -104,7 +104,6 @@
   t)
 
 (declare-function cooked-paste-string "cooked-keys")
-(declare-function cooked-popup-showing-p "cooked-popup")
 (declare-function cooked-runs "cooked-run")
 (declare-function cooked-run-buffer "cooked-run")
 (defvar cooked-host-name)
@@ -214,12 +213,10 @@ Each a plist: :time, :kind (`session' or `reply'), :text.")
   "The timer that reads new reports, if one is due.")
 
 (defun vigil--session-name (&optional buffer)
-  "The name of the hosted session BUFFER is attached to, default the current one.
-Nil where it is attached to none, or cooked's host is not there to say."
-  (when-let* (((boundp 'cooked-host-name))
-              (name (buffer-local-value 'cooked-host-name (or buffer (current-buffer))))
-              ((stringp name)))
-    name))
+  "The name of the session BUFFER is of, default the current one; or nil.
+The hosted session of cooked's it is attached to, or the one `vigil-session'
+names there."
+  (vigil-base-session buffer))
 
 (defun vigil--agent-directory (&optional buffer)
   "The directory of reports for the agent of BUFFER, default the current one."
@@ -1313,8 +1310,8 @@ drawn for its kind."
           header-line-format
           (vigil--header item (cond (call (list call)) ((vigil--group-p item) item)) agent))
     (setq-local mode-line-format (vigil--footer item))
-    (setq-local cooked-popup-visit-function #'vigil--visit-call-file)
-    (cooked-popup-mode 1)
+    (vigil-show-visit-with #'vigil--visit-call-file)
+    (vigil-show-mode 1)
     (vigil-popup-mode 1)
     (goto-char (point-min))))
 
@@ -1332,8 +1329,7 @@ that name which began nearest the call is its run."
               (command (alist-get 'command (vigil-call-input call)))
               ((stringp command))
               ((buffer-live-p agent))
-              ((boundp 'cooked-host-name))
-              (session (buffer-local-value 'cooked-host-name agent))
+              (session (vigil--session-name agent))
               ((require 'cooked-run nil t)))
     (let ((start (or (vigil-call-start call) 0))
           (end (vigil-call-end call))
@@ -1420,12 +1416,12 @@ the sandbox's allow-list, and `cooked-run-directory' says where it is."
     (with-current-buffer buffer
       (setq vigil--popup-call call
             vigil--popup-agent agent)
-      (cooked-popup-mode 1)
+      (vigil-show-mode 1)
       (vigil-popup-mode 1)
       (setq-local mode-line-format
                   " q close  ] next  [ previous  o conversation  r report")
       (goto-char (point-max)))
-    (cooked-popup-buffer buffer)))
+    (vigil-show-buffer buffer)))
 
 (defun vigil--inspect-report (call agent)
   "Show CALL of AGENT as its report has it, in the buffer calls are drawn in."
@@ -1434,7 +1430,7 @@ the sandbox's allow-list, and `cooked-run-directory' says where it is."
       (vigil--render call agent)
       (setq vigil--popup-call call
             vigil--popup-agent agent))
-    (cooked-popup-buffer buffer)))
+    (vigil-show-buffer buffer)))
 
 (defun vigil-show-run ()
   "Show what the command being inspected printed, as it came; again, its report.
@@ -1461,8 +1457,7 @@ looked at; one opened from anywhere else starts afresh.")
 
 (defun vigil--popup-up-p ()
   "Whether the selected window is a pop-up's: what is done here continues it."
-  (and (fboundp 'cooked-popup-showing-p)
-       (cooked-popup-showing-p (window-buffer))))
+  (vigil-show-showing-p (window-buffer)))
 
 (defun vigil--background-p (response)
   "Whether RESPONSE is that of a command the agent left running in the background.
@@ -1574,7 +1569,7 @@ The `cooked-popup-visit-function' of a buffer inspecting a call."
   (let ((place (vigil--call-place vigil--popup-call)))
     (unless (and place (file-exists-p (car place)))
       (user-error "No file to visit"))
-    (cooked-popup-quit)
+    (vigil-show-quit)
     (vigil--visit-place place)))
 
 ;;;; Files
@@ -1595,7 +1590,7 @@ step to the calls after and before it, and \\`o' goes to its line."
       (browse-url-of-file (expand-file-name file))
     (let ((call vigil--popup-call)
           (agent vigil--popup-agent)
-          (buffer (cooked-popup-file file line col)))
+          (buffer (vigil-show-file file line col)))
       (when (and buffer call)
         (with-current-buffer buffer
           (setq vigil--popup-call call
@@ -1905,9 +1900,41 @@ tokens of the context it came to."
                     (buffer-list)))
 
 (defun vigil--session-buffer (session)
-  "The live agent buffer of the hosted session named SESSION, if there is one."
-  (cl-find-if (lambda (buffer) (equal (vigil--session-name buffer) session))
-              (vigil--agent-buffers)))
+  "The live agent buffer of the session named SESSION, if there is one.
+The one its conversation is in, before one that only keeps its calls."
+  (let ((buffers (cl-remove-if-not
+                  (lambda (buffer) (equal (vigil--session-name buffer) session))
+                  (vigil--agent-buffers))))
+    (or (cl-find-if-not (lambda (buffer)
+                          (buffer-local-value 'vigil-session-elsewhere buffer))
+                        buffers)
+        (car buffers))))
+
+(defun vigil-agent-buffer (session)
+  "The buffer that keeps the calls of the session named SESSION.
+Its agent's, where that is open in this Emacs.  Where it is not -- the agent
+is in another terminal -- a buffer made for it, with no conversation in it:
+the session's reports are read into it as they are into an agent's, so that
+a call can be shown and the context listed.  An error where SESSION has
+reported nothing."
+  (or (vigil--session-buffer session)
+      (let ((directory (and (stringp session) (not (string-match-p "/" session))
+                            (expand-file-name session vigil-directory))))
+        (unless (and directory (file-directory-p directory))
+          (user-error "The session %s has reported nothing" session))
+        (let ((buffer (get-buffer-create (format "*vigil agent: %s*" session))))
+          (with-current-buffer buffer
+            (special-mode)
+            (setq vigil-session session
+                  vigil-session-elsewhere t)
+            (let ((inhibit-read-only t))
+              (erase-buffer)
+              (insert (format "The agent of %s is not in this Emacs: in a terminal of its own.\n\nIts calls are kept here, as its reports come.  M-x vigil shows them.\n"
+                              session)))
+            (vigil-mode 1)
+            ;; Now, not shortly: what asked is about to look a call up.
+            (vigil--scan buffer))
+          buffer))))
 
 ;;;###autoload
 
@@ -1924,7 +1951,13 @@ Asks which agent when this is not an agent's buffer."
                                                            (mapcar #'buffer-name buffers)
                                                            nil t))))))))
     (vigil--scan agent)
-    (let ((buffer (get-buffer-create (format "*context: %s*" (buffer-name agent)))))
+    (let ((buffer (get-buffer-create (format "*context: %s*"
+                                             ;; A buffer that only keeps a session's
+                                             ;; calls has no name worth saying.
+                                             (or (and (buffer-local-value
+                                                       'vigil-session-elsewhere agent)
+                                                      (vigil--session-name agent))
+                                                 (buffer-name agent))))))
       (with-current-buffer buffer
         (unless (derived-mode-p 'vigil-context-mode)
           (vigil-context-mode))
@@ -1985,12 +2018,17 @@ itself as a prompt (a background task reporting back)."
 
 (defun vigil--target-agent ()
   "The agent buffer a prompt from the history goes to."
-  (cond (vigil-mode (current-buffer))
-        ((buffer-live-p vigil--context-agent) vigil--context-agent)
-        ((cl-find-if (lambda (buffer) (get-buffer-window buffer 'visible))
-                     (vigil--agent-buffers)))
-        ((car (vigil--agent-buffers)))
-        (t (user-error "No agent buffer to give the prompt to"))))
+  ;; One whose conversation is here: there is no pasting into another.
+  (let ((agents (cl-remove-if (lambda (buffer)
+                                (buffer-local-value 'vigil-session-elsewhere buffer))
+                              (vigil--agent-buffers))))
+    (cond ((and vigil-mode (not vigil-session-elsewhere)) (current-buffer))
+          ((and (buffer-live-p vigil--context-agent)
+                (not (buffer-local-value 'vigil-session-elsewhere vigil--context-agent)))
+           vigil--context-agent)
+          ((cl-find-if (lambda (buffer) (get-buffer-window buffer 'visible)) agents))
+          ((car agents))
+          (t (user-error "No agent buffer to give the prompt to")))))
 
 ;;;###autoload
 
@@ -2000,7 +2038,7 @@ Newest first; with ALL (\\[universal-argument]), the prompts given to every agen
 on this machine.  The prompt is pasted, not submitted."
   (interactive "P")
   (let* ((agent (vigil--target-agent))
-         (host (buffer-local-value 'cooked-host-name agent))
+         (host (vigil--session-name agent))
          (prompts (cl-remove-if-not
                    (lambda (prompt) (or all (equal (plist-get prompt :host) host)))
                    (vigil--prompt-history)))
@@ -2039,6 +2077,8 @@ on this machine.  The prompt is pasted, not submitted."
                     nil t))
            (prompt (gethash choice table)))
       (when prompt
+        (unless (fboundp 'cooked-paste-string)
+          (user-error "A prompt is pasted into cooked's terminal, which is not here"))
         (pop-to-buffer agent)
         (cooked-paste-string (plist-get prompt :text))))))
 
@@ -2064,7 +2104,7 @@ For a buffer attached to one of cooked's hosted sessions; turned on by
             (buffer (current-buffer)))
         (unless directory
           (setq vigil-mode nil)
-          (user-error "This buffer is not attached to a hosted session"))
+          (user-error "This buffer is of no session: none of cooked's is attached to it, and `vigil-session' names none"))
         ;; Turned on where it was on already: the one watch, not a second.
         (vigil--stop)
         (vigil--reset)
@@ -2119,7 +2159,7 @@ attached to one: made for it, or brought back with a saved session of Emacs."
 (defun vigil--enable-everywhere ()
   "Turn on `vigil-mode' in every buffer whose session an agent has reported from."
   (dolist (buffer (buffer-list))
-    (when (and (local-variable-p 'cooked-host-name buffer)
+    (when (and (vigil--session-name buffer)
                (not (buffer-local-value 'vigil-mode buffer)))
       (vigil--maybe-enable buffer))))
 

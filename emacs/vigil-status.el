@@ -55,6 +55,7 @@
 (require 'vigil-fork)
 
 (declare-function vigil-context "vigil")
+(declare-function vigil-agent-buffer "vigil")
 (declare-function vigil-prompts "vigil")
 (declare-function vigil-turn "vigil-turn")
 (declare-function vigil-focus-mode "vigil-transcript")
@@ -192,7 +193,7 @@ In the changes view, while following, going to what last changed."
 (defun vigil-status--session-at-hand ()
   "The session this buffer is of, or is the agent of; or nil."
   (or vigil-status--session
-      (and (boundp 'cooked-host-name) (stringp cooked-host-name) cooked-host-name)))
+      (vigil-base-session)))
 
 (defun vigil-status--session-here ()
   "The session this buffer is of, or is the agent of; or an error."
@@ -356,9 +357,11 @@ most used."
   "Do ACTION, a command of vigil-embark.el's, to the call at point."
   (let ((id (or (get-text-property (point) 'vigil-status-call)
                 (user-error "No call here"))))
-    (vigil-status--agent-or-error)
     (unless (and (require 'vigil nil t) (require 'vigil-embark nil t))
       (user-error "A call is shown by vigil.el, which could not be loaded"))
+    ;; Its agent's buffer, or where its agent is not in this Emacs, one
+    ;; that keeps its calls.
+    (vigil-agent-buffer vigil-status--session)
     (funcall action (concat vigil-status--session "/" id))))
 
 (defun vigil-status-act ()
@@ -512,7 +515,11 @@ In the context, a sector and what is of it, or the file a line names."
 (defun vigil-status-context ()
   "Show everything that has entered this session's agent's context, entry by entry."
   (interactive)
-  (vigil-status--in-agent #'vigil-context))
+  (if (vigil-status--agent vigil-status--session)
+      (vigil-status--in-agent #'vigil-context)
+    ;; Its agent is not in this Emacs: from its reports all the same.
+    (require 'vigil)
+    (vigil-context (vigil-agent-buffer vigil-status--session))))
 
 (defun vigil-status-turn ()
   "Show a turn of this session, call by call, where its conversation is."

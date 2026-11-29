@@ -388,11 +388,7 @@ as with its editing tools.  `look', where it only looked.  And else
 
 (defun vigil-status--agent (session)
   "The buffer SESSION's agent is in, in this Emacs; or nil."
-  (and (boundp 'cooked-host-name)
-       (cl-find-if (lambda (buffer)
-                     (and (local-variable-p 'cooked-host-name buffer)
-                          (equal (buffer-local-value 'cooked-host-name buffer) session)))
-                   (buffer-list))))
+  (vigil-base-session-buffer session))
 
 (defun vigil-status--find-root (session)
   "The repository SESSION works in: its buffer's, or its last report's."

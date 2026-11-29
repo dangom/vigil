@@ -42,8 +42,6 @@
 (declare-function cooked-run-name "cooked-run")
 (declare-function cooked-run-show "cooked-run")
 (declare-function cooked-runs-directory "cooked-run")
-(declare-function cooked-popup-buffer "cooked-popup")
-(declare-function cooked-popup-mode "cooked-popup")
 
 (defcustom vigil-running-interval 3
   "Seconds between looks at what is running, while the list is on show."
@@ -529,8 +527,8 @@ command is not touched."
         (setq-local revert-buffer-function draw)
         (setq-local mode-line-format " q close  g look again  RET on a file previews it")
         (funcall draw)
-        (cooked-popup-mode 1))
-      (cooked-popup-buffer buffer))))
+        (vigil-show-mode 1))
+      (vigil-show-buffer buffer))))
 
 ;;;###autoload
 (defun vigil-running ()

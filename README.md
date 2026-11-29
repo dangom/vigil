@@ -17,8 +17,10 @@ There are two parts:
 
 ## Requirements
 
-- cooked, the Emacs terminal, from the [dangom/cooked](https://github.com/dangom/cooked)
-  fork, `main` branch. vigil uses parts of cooked that are not yet in
+- Optionally cooked, the Emacs terminal, from the [dangom/cooked](https://github.com/dangom/cooked)
+  fork, `main` branch: for what is shown in the agent's own conversation and as a command
+  runs. Everything else works without it: see [Without cooked](#without-cooked).
+  vigil uses parts of cooked that are not yet in
   [upstream cooked](https://github.com/vodik/cooked): hosted sessions (`cooked-host`),
   annotations on the cooked buffer (`cooked-annotate`), the pop-up frame
   (`cooked-popup`) and the runs that save a command's output as it prints
@@ -37,6 +39,31 @@ shell is watched the same way as one started by a session manager. The two halve
 each other by the session's name: cooked tells the program its session's name in
 `COOKED_HOST_SESSION`, and a buffer attached to that session has the same name in
 `cooked-host-name`.
+
+## Without cooked
+
+vigil loads, and `vigil-setup` runs, in an Emacs that has nothing of cooked's. An agent
+in any terminal is watched once it is told its session's name: start it with
+`VIGIL_SESSION` set, to a name of letters, digits, `.`, `_` and `-`.
+
+```sh
+VIGIL_SESSION=myproject.1 claude
+```
+
+`M-x vigil` then shows that session as it shows any: its prompts, answers, commands,
+programs, subagents, changes, build and context, what each command changed, the review
+and the archive. A call opens from any list with what it was given and gave back; with
+no pop-up frame to show it in, it is shown in a window, where `q` closes it, `l` goes
+back and `v` visits its file. The session's reports are read into a buffer that is no
+agent's (`*vigil agent: NAME*`) for that.
+
+An agent in another terminal inside Emacs (vterm, eat) can have its buffer be its
+agent's: set `vigil-session` there to the session's name and turn on `vigil-mode`.
+
+What needs cooked is what is done in the conversation itself or to the agent: the marks
+on the lines where calls happened, moving between prompts, focus, the turn's list beside
+the conversation, a command's output as it runs, and pasting an earlier prompt. Those
+say that the session is not open in this Emacs.
 
 ## Where your data goes
 
@@ -1621,7 +1648,12 @@ emacs -Q --batch -L emacs -l tests/vigil-tokens-tests.el \
       -f ert-run-tests-batch-and-exit
 emacs -Q --batch -L emacs -l tests/vigil-grammars-tests.el \
       -f ert-run-tests-batch-and-exit
+emacs -Q --batch -L emacs -l tests/vigil-without-cooked-tests.el \
+      -f ert-run-tests-batch-and-exit
 ```
+
+The last is run without cooked on the load path, as are those above it that name only
+`-L emacs`: it loads every file, and shows a session whose agent is in no buffer.
 
 Every one is a fresh Emacs, told nothing. The grammars' tests highlight by the grammars
 themselves: the first run builds any that are missing, as `vigil grammars` does, and

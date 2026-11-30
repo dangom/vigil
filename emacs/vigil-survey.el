@@ -51,6 +51,7 @@
   (text nil :documentation "A prompt's or a reply's text; a call's summary.")
   (command nil :documentation "For a shell command: the command itself, whole.")
   (file nil :documentation "For an edit or a read of a file: the file's name, whole.")
+  (lines nil :documentation "For an edit: how many lines it wrote.")
   (result nil :documentation "For a shell command: the end of what it printed.")
   (status nil :documentation "A call's: `running', `done' or `failed'.")
   (agent nil :documentation "The id of the subagent it happened in, if any.")
@@ -121,6 +122,21 @@
         (if (and limit (> (length line) limit))
             (concat (substring line 0 (max 0 (1- limit))) "…")
           line)))))
+
+(defun vigil-survey--written (input)
+  "How many lines INPUT, what an edit was given, writes; nil if it says none.
+A file's whole text, the text put in place of another, or each of several."
+  (let ((count (lambda (text)
+                 (if (and (stringp text) (not (string-empty-p text)))
+                     (length (split-string (string-trim-right text "\n+") "\n"))
+                   0)))
+        (edits (alist-get 'edits input)))
+    (cond ((stringp (alist-get 'content input)) (funcall count (alist-get 'content input)))
+          ((stringp (alist-get 'new_string input))
+           (funcall count (alist-get 'new_string input)))
+          ((consp edits)
+           (cl-loop for edit in edits
+                    sum (funcall count (and (consp edit) (alist-get 'new_string edit))))))))
 
 (defun vigil-survey--kind (name)
   "What kind of call one of the tool NAME is."
@@ -285,6 +301,9 @@ NAME, the report's file, names a call whose report gives it no id."
                    (or (vigil-survey--string (alist-get 'file_path input))
                        (vigil-survey--string (alist-get 'notebook_path input))))
               (vigil-survey-step-file step)))
+    (when (and (eq (vigil-survey-step-kind step) 'edit) (consp input))
+      (setf (vigil-survey-step-lines step)
+            (or (vigil-survey--written input) (vigil-survey-step-lines step))))
     (when (eq (vigil-survey-step-kind step) 'subagent)
       (when (consp input)
         (setf (vigil-survey-step-asked step)

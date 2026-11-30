@@ -246,6 +246,7 @@ tab line above it, each with its key, the one showing marked:
 | `a` | Answers | The replies alone, each under the prompt it answers. |
 | `c` | Commands | Every command the session ran: under which prompt, when, how long it took, what it did (ran, or wrote: changed files), and whether it failed. Those that only looked are counted and left out; `L` lists them. `D` lists the longest first. |
 | `m` | Programs | What the commands ran: each program, in how many commands and for how long, the most used first: see [What the commands used](#what-the-commands-used). |
+| `e` | Rework | What the session did more than once: commands run again, files read again, files written again: see [What was done again](#what-was-done-again). |
 | `u` | Subagents | Each subagent on one line, the last first: under which prompt it was launched, when, how long it was at work, what kind it is, how many calls it made, how many files it wrote, and what it was asked. The one at point is shown in full: see [A subagent's thread](#a-subagents-thread). |
 | `l` | Changes | The files changing now, and what is changing in each: see below. |
 | `b` | Build | The prompts and the repository's commits by when they happened, the last first. A prompt says how many files changed after it; a commit says its branches and tags, and which versions it added to `CHANGELOG.md` (`vigil-status-changelog`). |
@@ -355,7 +356,7 @@ leaned on, and so what would be worth making faster.
 
 ```
 Programs  34, in 157 commands that took 13m56s in all
-Order     the most used first   D changes it
+Order     most used first   D changes it
 
   Uses    Led  Share   Took   Mean  Longest  Failed  Program  Where
    105  2m55s    21%  8m41s   5.0s    1m26s          grep     /usr/bin/grep
@@ -386,6 +387,26 @@ commands that used it are beside the list as point comes to its line, or under i
 (`RET`, `TAB`), the longest first, with what else those commands used; `RET` on one
 opens it and `c` goes to it in the list of commands. Under the programs are the agent's
 own tools, every call counted the same way.
+
+`M-x vigil-running` counts under a command the processes it started and let go of
+(`(server &)`, `nohup`): one that began no earlier than the command and runs a file the
+command names, or is of the command's own process group. What such a process is doing is
+said as `detached: …`, and what it uses is counted with the command's.
+
+#### What was done again
+
+`e` lists what the session did more than once, which is where effort went that a clearer
+prompt or a faster check would have saved.
+
+- Commands run again: the same command, with how many runs there were, how many failed,
+  how long they took in all and under which prompts. `RET` opens the last run.
+- Files read again: how many times, what the reads came to in tokens, and what all but
+  the first did. A file read again after a summary threw it away is counted here.
+- Files written again: how many edits, how many lines they wrote in all, and how many
+  lines the file has gained since the session began, where snapshots are kept. Little
+  standing of much written is a file that was rewritten.
+
+Each line says under which prompts it happened.
 
 #### What the context is made of
 
@@ -451,6 +472,22 @@ just now 10k: what a read costs is how big it is, times how long it stays. The t
 the view says what every request read, all together; a file's line, what its reads
 carried between them; and a call beside the list, how many requests have read it since.
 Like the sizes, it is reckoned: by the size a thing has now.
+
+The top of the view also says what the session's requests cost, and how they used the
+cache. A request is billed in four parts: what it read from the cache, the cheapest;
+what it read that was not cached; what it wrote to the cache for the next request to
+read, which costs more than reading; and what the agent wrote, the dearest. Each prompt's
+line says what its requests came to. The prices are `vigil-tokens-prices`: Anthropic's
+list prices for its own API as of November 2026, by model. They change, other platforms
+have their own, and a subscription is not billed by the token, so read it as what the
+tokens would cost at those prices.
+
+A conversation going well reads nearly everything from the cache. Under Cache rebuilt
+is each request that wrote most of its context anew where it would have read it
+(`vigil-tokens-rebuilt`, half, of a context of at least `vigil-tokens-rebuilt-least`
+tokens), with what was written, what that request cost, and why: it came after longer
+than the cache is kept (`idle 1h46m`), the conversation had just been summarized, or
+neither, which means something early in what every request begins with had changed.
 
 A sector opens into what is of it: beside the list as point comes to its line, or under
 the line with `TAB`. Where its calls name files, as what was read and written does, the
@@ -983,7 +1020,9 @@ output, under Files:
   `c` in `M-x vigil-running` shows this for the command at point.
 
 `RET` on a file's name shows all of it as it was kept. A script shown this way is not
-shown again as it is now.
+shown again as it is now. Under a file's name is the call that last wrote it before this
+one, where one of the same agent did (the `Write` that made the script, the command that
+sent its output there); `RET` on that opens it.
 
 What is kept is what the command's words write out as a path, beginning with `/`, `~/`
 or `../`: outside the directory the command runs in, whose files the snapshots keep, and

@@ -133,7 +133,8 @@ Of what sectors, and each thing it added, the biggest first."
      (propertize (format "Prompt %d" (plist-get turn :index)) 'face 'vigil-ui-strong)
      (vigil-status--clock (plist-get turn :start))
      (and entry (format "added %s" (vigil-tokens-said (vigil-tokens-sum items))))
-     (and (cadr entry) (format "%s after it" (vigil-tokens-said (cadr entry)))))
+     (and (cadr entry) (format "%s after it" (vigil-tokens-said (cadr entry))))
+     (vigil-status--cost-said (vigil-status--asks (plist-get turn :index))))
     (insert (propertize (concat (vigil-ui-cut (vigil-survey-step-text (plist-get turn :prompt))
                                               (- width 2))
                                 "\n\n")
@@ -199,17 +200,17 @@ each thing, the biggest first."
        (and (not (string-empty-p took)) (format "%s in all" took)))
       (vigil-ui-sheet
        `(("Where" . ,(if (string-empty-p where)
-                         "not on the path now, and no file of the repository"
+                         "not found"
                        where))
          ("Took" . ,(and (not (string-empty-p took))
                          (format "%s in all, %s each on average, %s at most"
                                  took mean longest)))
          ("Led" . ,(let ((led (vigil-status--led name rows)))
                      (if led
-                         (format "%s, %s: where it was not only given another's output"
-                                 (vigil-ui-plural (length led) "of them" "of them")
+                         (format "%s, %s"
+                                 (vigil-ui-plural (length led) "command")
                                  (vigil-status--duration (vigil-status--rows-took led)))
-                       "none of them: it was only given what another printed")))
+                       "none")))
          ("Failed" . ,(and (> failed 0)
                            (propertize (format "%d of them" failed) 'face 'vigil-ui-bad)))
          ("With" . ,(and with
@@ -220,7 +221,7 @@ each thing, the biggest first."
                           (if (> (length with) 8)
                               (format "   and %d more" (- (length with) 8))
                             ""))))))
-      (vigil-ui-heading "The commands that used it" "the longest first")
+      (vigil-ui-heading "Commands" "longest first")
       (vigil-status--insert-program-commands rows (vigil-ui-width)))))
 
 (defun vigil-status--detail-call (id)
@@ -264,16 +265,16 @@ each thing, the biggest first."
                                      (item (gethash id (vigil-tokens-ledger-calls ledger)))
                                      ((>= (vigil-tokens-size item) 0.5)))
                            (let ((reads (vigil-tokens-reads ledger item)))
-                             (format "%s tokens of it%s%s"
+                             (format "%s%s%s"
                                      (vigil-tokens-said (vigil-tokens-size item))
                                      (if (> reads 0)
-                                         (format ", read by %s since: %s carried"
+                                         (format " · read by %s · %s carried"
                                                  (vigil-ui-plural reads "request")
                                                  (vigil-tokens-said
                                                   (vigil-tokens-carried ledger item)))
                                        "")
                                      (if (vigil-tokens-item-gone item)
-                                         "; since summarized away"
+                                         " · summarized away"
                                        "")))))))
         (insert "\n" (propertize "RET opens the call, with what it printed, where its agent is open.\n"
                                  'face 'vigil-ui-dim))))))

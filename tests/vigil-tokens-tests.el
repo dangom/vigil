@@ -156,6 +156,109 @@ what the requests read."
       (should (= (vigil-tokens-reads ledger (funcall call "t1")) 3))
       (should (= (vigil-tokens-reads ledger (vigil-tokens-ledger-system ledger)) 5)))))
 
+(defun vigil-tokens-tests--billed (id time model read fresh kept hour wrote &rest more)
+  "A line of the model's message ID at TIME, of MODEL, billed as said.
+READ from the cache, FRESH, KEPT five minutes and for an HOUR, and WROTE."
+  `((type . "assistant") (timestamp . ,time)
+    (message . ((id . ,id) (role . "assistant") (model . ,model)
+                (content . [((type . "text") (text . "ok"))])
+                (usage . ((input_tokens . ,fresh)
+                          (cache_creation_input_tokens . ,(+ kept hour))
+                          (cache_read_input_tokens . ,read)
+                          (output_tokens . ,wrote)
+                          (cache_creation . ((ephemeral_5m_input_tokens . ,kept)
+                                             (ephemeral_1h_input_tokens . ,hour)))
+                          ,@more))))))
+
+(ert-deftest vigil-tokens-says-what-requests-were-billed-and-cost ()
+  "Each request is billed in four parts, each at its own price; and one that
+wrote most of its context to the cache, where it should have read it,
+rebuilt the cache: after too long, after a summary, or for no reason seen."
+  (vigil-tokens-tests--with-file
+    (vigil-tokens-tests--append
+     file
+     (vigil-tokens-tests--said "p1" "Go")
+     ;; The first: all of it is written, and that is no rebuilding.
+     (vigil-tokens-tests--billed "m1" "2026-11-29T10:00:00.000Z" "claude-opus-5-5"
+                                 0 1000 0 99000 500)
+     ;; The same message again, with all of what it wrote.
+     (vigil-tokens-tests--billed "m1" "2026-11-29T10:00:01.000Z" "claude-opus-5-5"
+                                 0 1000 0 99000 2000)
+     (vigil-tokens-tests--said "p1" "More")
+     ;; Read from the cache, as it should be.
+     (vigil-tokens-tests--billed "m2" "2026-11-29T10:01:00.000Z" "claude-opus-5-5"
+                                 100000 10 2000 0 1000)
+     (vigil-tokens-tests--said "p2" "After lunch")
+     ;; Two hours on: past the hour it was kept, and all written again.
+     (vigil-tokens-tests--billed "m3" "2026-11-29T12:01:00.000Z" "claude-opus-5-5"
+                                 0 10 0 104000 1000)
+     ;; A minute on, and again: nothing here says why.
+     (vigil-tokens-tests--billed "m4" "2026-11-29T12:02:00.000Z" "claude-opus-5-5"
+                                 20000 10 0 86000 1000 '(speed . "fast"))
+     ;; Of a model nobody has priced.
+     (vigil-tokens-tests--billed "m5" "2026-11-29T12:03:00.000Z" "some-other-model"
+                                 106000 10 1000 0 1000))
+    (let* ((ledger (vigil-tokens-ledger file))
+           (requests (vigil-tokens-requests ledger)))
+      (should (= (length requests) 5))
+      (pcase-let ((`(,first ,second . ,_) requests))
+        (should (equal (plist-get first :model) "claude-opus-5-5"))
+        (should (equal (plist-get first :prompt) "p1"))
+        (should (= (plist-get first :wrote) 2000))
+        (should (= (vigil-tokens-request-context first) 100000))
+        (should (= (vigil-tokens-request-context second) 102010))
+        ;; At $4 a million read afresh, $20 written, $0.20 read from the
+        ;; cache, and twice $4 written to be kept an hour.
+        (pcase-let ((`(,read ,fresh ,kept ,wrote) (vigil-tokens-cost-parts first)))
+          (should (= read 0.0))
+          (should (< (abs (- fresh 0.004)) 1e-9))
+          (should (< (abs (- kept 0.792)) 1e-9))
+          (should (< (abs (- wrote 0.04)) 1e-9)))
+        (pcase-let ((`(,read ,fresh ,kept ,wrote) (vigil-tokens-cost-parts second)))
+          (should (< (abs (- read 0.02)) 1e-9))
+          (should (< (abs (- fresh 0.00004)) 1e-9))
+          ;; Kept five minutes: a quarter more than read afresh.
+          (should (< (abs (- kept 0.01)) 1e-9))
+          (should (< (abs (- wrote 0.02)) 1e-9))))
+      ;; All of them: the one with no price is left out.
+      (should (< (abs (- (car (vigil-tokens-cost requests))
+                         (+ 0.836 0.05004 (+ 0.00004 0.832 0.02) (+ 0.004 0.00004 0.688 0.02))))
+                 1e-9))
+      (should-not (vigil-tokens-cost (last requests)))
+      (should-not (vigil-tokens-price "some-other-model"))
+      (should (equal (vigil-tokens-price "claude-fable-5-2") '(8.0 40.0 0.20)))
+      (should (equal (vigil-tokens-price "claude-fable-5") '(10.0 50.0 1.0)))
+      (should (plist-get (nth 3 requests) :fast))
+      ;; How much of what was read came from the cache.
+      (should (< (abs (- (vigil-tokens-cached-share (seq-take requests 2))
+                         (/ 100000.0 202010)))
+                 1e-9))
+      ;; Where it was rebuilt, and why.
+      (pcase-let ((`((,after-lunch ,why ,idle) (,again ,why-again ,_))
+                   (vigil-tokens-rebuilds ledger)))
+        (should (eq after-lunch (nth 2 requests)))
+        (should (eq why 'idle))
+        (should (= idle 7200.0))
+        (should (eq again (nth 3 requests)))
+        (should (eq why-again 'changed)))
+      (should (= (length (vigil-tokens-rebuilds ledger)) 2))
+      (should (equal (mapcar #'vigil-tokens-dollars '(0.001 0.04 3.2 128.4))
+                     '("<$0.01" "$0.04" "$3.20" "$128")))))
+  ;; After a summary: what is left is written anew, which is as it must be.
+  (vigil-tokens-tests--with-file
+    (vigil-tokens-tests--append
+     file
+     (vigil-tokens-tests--said "p1" "Go")
+     (vigil-tokens-tests--billed "m1" "2026-11-29T10:00:00.000Z" "claude-opus-5-5"
+                                 0 1000 0 99000 500)
+     '((type . "system") (subtype . "compact_boundary")
+       (timestamp . "2026-11-29T10:00:30.000Z"))
+     (vigil-tokens-tests--said "p1" "Go on")
+     (vigil-tokens-tests--billed "m2" "2026-11-29T10:01:00.000Z" "claude-opus-5-5"
+                                 10000 10 0 30000 500))
+    (pcase-let ((`((,_ ,why ,_)) (vigil-tokens-rebuilds (vigil-tokens-ledger file))))
+      (should (eq why 'summarized)))))
+
 (ert-deftest vigil-tokens-reads-only-what-is-new ()
   "A file is read once: what is written after is added to what was read, a
 line still being written is left for the next time, and a file begun again

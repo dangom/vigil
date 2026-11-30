@@ -17,6 +17,9 @@
 ;;   (vigil-tokens-by-prompt LEDGER)     what was added under each prompt
 ;;   (vigil-tokens-carried LEDGER ITEM)  what ITEM has come to, read again
 ;;                                       by each request since it came in
+;;   (vigil-tokens-requests LEDGER)      each request, and what it was billed as
+;;   (vigil-tokens-cost REQUESTS)        what those come to, in dollars
+;;   (vigil-tokens-rebuilds LEDGER)      where the cache was rebuilt, and why
 ;;
 ;; An item is one thing that entered the context: a prompt, a reply, what
 ;; the model thought, a call with what it was given and what it gave back.
@@ -112,6 +115,8 @@ HOW is `given', `written' or `thought'.")
       :documentation "The context each call was made in, by its id.")
   (request nil :documentation "The id of the model's message being read.")
   (requests 0 :documentation "How many requests there have been.")
+  (asks nil :documentation
+        "Each request, the newest first: a plist.  See `vigil-tokens-requests'.")
   (context 0 :documentation "What the last request read.")
   (written 0 :documentation "What the model wrote in answer to it.")
   (thought 0 :documentation "How much of that was thought.")
@@ -443,10 +448,32 @@ What it held is out of the context, but for the system's."
     ;; A message that read nothing is not the model's: an error, said as one.
     (when (> context 0)
       (unless (and (stringp id) (equal id (vigil-tokens-ledger-request ledger)))
-        (vigil-tokens--settle ledger context)
+        (let ((summarized (and (vigil-tokens-ledger-summarized ledger) t)))
+          (vigil-tokens--settle ledger context)
+          (push (list :time time :prompt (vigil-tokens-ledger-prompt ledger)
+                      :model (alist-get 'model message)
+                      :summarized summarized)
+                (vigil-tokens-ledger-asks ledger)))
         (setf (vigil-tokens-ledger-request ledger) id)
         (when-let* ((prompt (car (vigil-tokens-ledger-prompts ledger))))
           (setcdr prompt context)))
+      ;; What it was billed as: a message's lines say it again, and the
+      ;; last of them all of what was written.
+      (let* ((ask (car (vigil-tokens-ledger-asks ledger)))
+             (made (alist-get 'cache_creation usage))
+             (hour (let ((n (and (consp made)
+                                 (alist-get 'ephemeral_1h_input_tokens made))))
+                     (if (numberp n) n 0)))
+             (put (lambda (key value)
+                    (setq ask (plist-put ask key (max value (or (plist-get ask key) 0)))))))
+        (when ask
+          (funcall put :fresh (funcall count 'input_tokens))
+          (funcall put :read (funcall count 'cache_read_input_tokens))
+          (funcall put :kept-hour hour)
+          (funcall put :kept (max 0 (- (funcall count 'cache_creation_input_tokens) hour)))
+          (funcall put :wrote (funcall count 'output_tokens))
+          (when (equal (alist-get 'speed usage) "fast") (setq ask (plist-put ask :fast t)))
+          (setcar (vigil-tokens-ledger-asks ledger) ask)))
       (setf (vigil-tokens-ledger-written ledger)
             (max (vigil-tokens-ledger-written ledger) (funcall count 'output_tokens))
             (vigil-tokens-ledger-thought ledger)
@@ -628,6 +655,149 @@ summarized away as well.  What came before any prompt is under nil."
      (mapcar (pcase-lambda (`(,prompt . ,context))
                (cons prompt (cons context (gethash prompt groups))))
              (reverse (vigil-tokens-ledger-prompts ledger))))))
+
+;;;; What it was billed as, and what that comes to
+
+;; A request is billed in four parts.  What it reads from the cache is the
+;; cheapest; what it reads that was not there, the plain price; what it
+;; writes to the cache to be read from next time, more than that; and what
+;; the model writes, the most.  A conversation that goes well reads nearly
+;; everything from the cache.  One left alone past the cache's lifetime, or
+;; summarized, reads it all afresh and writes it all again, once: that
+;; request is where the cache was rebuilt, and is what an idle hour costs.
+
+(defcustom vigil-tokens-prices
+  '(("fable-5-2\\|mythos-5-2" 8.0 40.0 0.20)
+    ("fable-5-1\\|mythos-5-1" 10.0 50.0 0.25)
+    ("fable-5\\|mythos-5" 10.0 50.0 1.0)
+    ("opus-5-5" 4.0 20.0 0.20)
+    ("opus-5\\|opus-4-[5-8]" 5.0 25.0 0.50)
+    ("sonnet-5-5" 2.0 10.0 0.10)
+    ("sonnet-5" 2.0 10.0 0.20)
+    ("sonnet-4" 3.0 15.0 0.30)
+    ("haiku-5-5" 0.10 0.50 0.01)
+    ("haiku-4-5" 1.0 5.0 0.10))
+  "What models cost, in dollars for a million tokens: (REGEXP INPUT OUTPUT READ).
+The first whose REGEXP matches a model's name is its price: INPUT for what
+a request reads that is not cached, OUTPUT for what the model writes, and
+READ for what is read from the cache.  What is written to the cache costs
+`vigil-tokens-cache-premium' times INPUT.
+
+These are Anthropic's list prices for its own API as of November 2026.
+They change, other platforms have their own, a request in fast mode costs
+more, and a subscription is not billed by the token at all: what is said
+from them is what the tokens would cost at these prices."
+  :type '(repeat (list regexp number number number))
+  :group 'vigil)
+
+(defcustom vigil-tokens-cache-premium '(1.25 . 2.0)
+  "What writing to the cache costs, as a multiple of the price of reading afresh.
+\(FIVE-MINUTES . HOUR): for what is kept five minutes, and what is kept an hour."
+  :type '(cons number number)
+  :group 'vigil)
+
+(defcustom vigil-tokens-rebuilt 0.5
+  "How much of its context a request wrote to the cache for it to have rebuilt it.
+A share, of a context no smaller than `vigil-tokens-rebuilt-least'."
+  :type 'number
+  :group 'vigil)
+
+(defcustom vigil-tokens-rebuilt-least 20000
+  "The smallest context whose cache being rebuilt is worth saying."
+  :type 'natnum
+  :group 'vigil)
+
+(defun vigil-tokens-requests (ledger)
+  "LEDGER's requests, the oldest first: each a plist.
+:time, when; :prompt, the id of the prompt it was made under; :model; and
+how many tokens it :read from the cache, read :fresh, wrote to the cache to
+be :kept five minutes and to be :kept-hour, and :wrote in answer.
+:summarized, if it is the first since the conversation was summarized, and
+:fast, if it was made in fast mode."
+  (reverse (vigil-tokens-ledger-asks ledger)))
+
+(defun vigil-tokens--of (request key)
+  "How many tokens of the kind KEY REQUEST was billed."
+  (or (plist-get request key) 0))
+
+(defun vigil-tokens-request-context (request)
+  "How many tokens REQUEST read in all: its context."
+  (+ (vigil-tokens--of request :read) (vigil-tokens--of request :fresh)
+     (vigil-tokens--of request :kept) (vigil-tokens--of request :kept-hour)))
+
+(defun vigil-tokens-price (model)
+  "The price of MODEL, a model's name: (INPUT OUTPUT READ); nil if none is known."
+  (and (stringp model)
+       (cdr (cl-find-if (lambda (price) (string-match-p (car price) model))
+                        vigil-tokens-prices))))
+
+(defun vigil-tokens-cost-parts (request)
+  "What REQUEST comes to, in dollars, part by part; nil with no price for its model.
+\(READ FRESH KEPT WROTE): what it read from the cache, what it read afresh,
+what it wrote to the cache, and what the model wrote."
+  (pcase-let ((`(,input ,output ,read) (vigil-tokens-price (plist-get request :model))))
+    (when input
+      (list (* read (vigil-tokens--of request :read) 1e-6)
+            (* input (vigil-tokens--of request :fresh) 1e-6)
+            (* input 1e-6
+               (+ (* (car vigil-tokens-cache-premium) (vigil-tokens--of request :kept))
+                  (* (cdr vigil-tokens-cache-premium) (vigil-tokens--of request :kept-hour))))
+            (* output (vigil-tokens--of request :wrote) 1e-6)))))
+
+(defun vigil-tokens-cost (requests)
+  "What REQUESTS come to, in dollars: (TOTAL READ FRESH KEPT WROTE).
+Nil where none of them is of a model with a price; those that are not are
+left out."
+  (let ((sums nil))
+    (dolist (request requests)
+      (when-let* ((parts (vigil-tokens-cost-parts request)))
+        (setq sums (if sums (cl-mapcar #'+ sums parts) parts))))
+    (and sums (cons (apply #'+ sums) sums))))
+
+(defun vigil-tokens-cached-share (requests)
+  "How much of what REQUESTS read came from the cache: from 0 to 1; or nil."
+  (let ((read (cl-loop for request in requests sum (vigil-tokens--of request :read)))
+        (all (cl-loop for request in requests sum (vigil-tokens-request-context request))))
+    (and (> all 0) (/ (float read) all))))
+
+(defun vigil-tokens-rebuilds (ledger)
+  "The requests of LEDGER that rebuilt the cache, the oldest first.
+Each (REQUEST WHY IDLE): one that wrote to the cache most of a context worth
+the saying, where it should have read it.  WHY is `summarized', where the
+conversation had just been summarized, which writes what is left of it
+anew; `idle', where it came after longer than the cache is kept, IDLE
+seconds after the request before it; or `changed', where neither: something
+early in what every request begins with was not what it had been.  The first
+request of all is none: there was nothing to read."
+  (let ((before nil) (found nil))
+    (dolist (request (vigil-tokens-requests ledger))
+      (let* ((context (vigil-tokens-request-context request))
+             (kept (+ (vigil-tokens--of request :kept)
+                      (vigil-tokens--of request :kept-hour)))
+             (idle (and before (plist-get request :time) (plist-get before :time)
+                        (- (plist-get request :time) (plist-get before :time)))))
+        (when (and before
+                   (>= context vigil-tokens-rebuilt-least)
+                   (>= kept (* vigil-tokens-rebuilt context)))
+          (push (list request
+                      (cond ((plist-get request :summarized) 'summarized)
+                            ;; Past what the one before it was kept for.
+                            ((and idle
+                                  (>= idle (if (> (vigil-tokens--of before :kept-hour) 0)
+                                               3600
+                                             300)))
+                             'idle)
+                            (t 'changed))
+                      idle)
+                found)))
+      (setq before request))
+    (nreverse found)))
+
+(defun vigil-tokens-dollars (amount)
+  "AMOUNT of dollars, shortly: $0.04, $3.20, $128."
+  (cond ((< amount 0.005) "<$0.01")
+        ((< amount 100) (format "$%.2f" amount))
+        (t (format "$%d" (round amount)))))
 
 (defun vigil-tokens-said (n)
   "N tokens, shortly: 950, 55k, 1.2M."

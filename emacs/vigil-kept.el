@@ -22,6 +22,10 @@
 ;;   - while the command runs, the end of a file as it is now, where it has
 ;;     changed since: what it has written so far.
 ;;
+;; Under a file's name is the call that last wrote it before this one, where
+;; one of the same agent did: the Write that made the script, the command
+;; that sent its output there.  RET on it opens that call.
+;;
 ;; RET on a file's name shows the whole of it as it was kept.  A file that
 ;; was not kept -- too big, not text, or never there -- is named and no more.
 ;;
@@ -102,7 +106,7 @@ it ended, either of which may be nil.  In the order they were named."
         (insert (vigil-command-fontify text (vigil-command-mode-for path text))))
       (special-mode)
       (setq header-line-format
-            (format " %s, as it was kept   q close  l back" (abbreviate-file-name path)))
+            (format " %s   q close  l back" (abbreviate-file-name path)))
       (goto-char (point-min))
       (vigil-show-mode 1))
     (vigil-show-buffer buffer)))
@@ -125,7 +129,7 @@ it ended, either of which may be nil.  In the order they were named."
          (more (- (length lines) limit))
          (mode (vigil-command-mode-for path text)))
     (when (and last (> more 0))
-      (insert (propertize (format "… %d lines before these\n" more)
+      (insert (propertize (format "… %d lines above\n" more)
                           'face 'vigil-kept-note)))
     (insert (vigil-command-fontify
              (string-join (cond ((<= more 0) lines)
@@ -149,6 +153,66 @@ it ended, either of which may be nil.  In the order they were named."
         (forward-line 2)
         (string-trim-right (buffer-substring (point) (point-max)))))))
 
+(defun vigil-kept--writes-p (call path)
+  "Whether CALL wrote the file PATH, going by what it was given.
+A tool that writes files, given it; or a command that sends what it prints
+there, copies or moves something there, or edits it in place."
+  (let* ((input (vigil-call-input call))
+         (cwd (or (vigil-call-cwd call) "/"))
+         (file (and (consp input) (alist-get 'file_path input)))
+         (command (and (consp input) (alist-get 'command input))))
+    (cond
+     ((and (stringp file)
+           (member (vigil-call-name call) '("Write" "Edit" "MultiEdit" "NotebookEdit")))
+      (equal (expand-file-name file cwd) path))
+     ((stringp command)
+      (cl-some
+       (lambda (name)
+         (let ((there (concat "['\"]?" (regexp-quote name)
+                              "\\(?:['\"]\\|[ \t\n;|&)]\\|\\'\\)")))
+           (or (string-match-p (concat "\\(?:>>?|?\\|\\_<tee\\(?:[ \t]+-a\\)?\\)[ \t]*" there)
+                               command)
+               (string-match-p (concat "\\_<\\(?:cp\\|mv\\|install\\)\\_>[^|;&\n]*[ \t]"
+                                       "['\"]?" (regexp-quote name)
+                                       "['\"]?[ \t]*\\(?:[;|&\n]\\|\\'\\)")
+                               command)
+               (and (string-match-p
+                     "\\_<\\(?:sed\\|perl\\)\\_>[^|;&\n]*[ \t]-[a-zA-Z]*i" command)
+                    (string-match-p (concat "[ \t]" there) command)))))
+       (delete-dups (list path (abbreviate-file-name path))))))))
+
+(defun vigil-kept--writer (path call)
+  "The call that last wrote the file PATH before CALL, of the same agent; or nil.
+Of the agent whose call is being drawn (`vigil--rendering-agent')."
+  (when-let* ((agent vigil--rendering-agent)
+              ((buffer-live-p agent))
+              (order (buffer-local-value 'vigil--order agent)))
+    (let (writer)
+      (catch 'reached
+        (dolist (other order)
+          (when (eq other call) (throw 'reached nil))
+          (when (ignore-errors (vigil-kept--writes-p other path))
+            (setq writer other))))
+      writer)))
+
+(defun vigil-kept--insert-writer (path call)
+  "Say which call last wrote the file PATH before CALL, where one did.
+A line that opens it."
+  (when-let* ((writer (vigil-kept--writer path call))
+              (agent vigil--rendering-agent))
+    (insert (propertize "  written by " 'face 'vigil-kept-note))
+    (insert-text-button
+     (format "%s  %s" (vigil-call-name writer) (vigil--summary writer))
+     'follow-link t
+     'help-echo "RET: the call that wrote it"
+     'action (lambda (_) (vigil-inspect writer agent)))
+    (insert (propertize
+             (concat (if (vigil-call-start writer)
+                         (format-time-string "  %H:%M:%S" (vigil-call-start writer))
+                       "")
+                     "\n")
+             'face 'vigil-kept-note))))
+
 (defun vigil-kept--size (entry)
   "How big the file ENTRY names was, said; or nil."
   (when-let* ((bytes (alist-get 'bytes entry)) ((numberp bytes)))
@@ -166,7 +230,7 @@ The end of it: what the command has written to it so far."
                    (> changed (+ 0.001 (alist-get 'mtime reference)))))
               (size (file-attribute-size attributes)))
     (vigil-kept--heading
-     path (format "as it is now, %s, changed %s ago"
+     path (format "now · %s · %s ago"
                   (file-size-human-readable size)
                   (vigil--for (max 0 (- (float-time) changed)))))
     (if (> size (* 4 1024 1024))
@@ -183,8 +247,6 @@ On `vigil-call-body-functions'."
   (when-let* ((entries (and (vigil-call-p call) (vigil-kept--entries call))))
     (insert "\n")
     (vigil--section "Files")
-    (insert (propertize "# What it names outside the directory it ran in, kept as it was.\n"
-                        'face 'vigil-kept-note))
     (pcase-dolist (`(,path ,before . ,after) entries)
       (let ((was (vigil-kept--file before))
             (became (vigil-kept--file after))
@@ -193,33 +255,31 @@ On `vigil-call-body-functions'."
          ;; As the command found it.
          (was
           (vigil-kept--heading
-           path (format "%s, as it was when the command began" (vigil-kept--size before))
-           was)
+           path (format "before · %s" (vigil-kept--size before)) was)
+          (vigil-kept--insert-writer path call)
           (vigil-kept--insert-text path (vigil-kept--text was)))
          ((alist-get 'bytes before)
           (vigil-kept--heading
-           path (format "%s when the command began: not kept, too big or not text"
-                        (vigil-kept--size before))))
+           path (format "before · %s · not kept" (vigil-kept--size before)))
+          (vigil-kept--insert-writer path call))
          (before
-          (vigil-kept--heading path "not there when the command began")))
+          (vigil-kept--heading path "before · not there")))
         ;; As it left it.
         (cond
          ((and was became (not (equal was became)))
-          (vigil-kept--heading path "what the command changed in it" became)
+          (vigil-kept--heading path "changed" became)
           (insert (vigil-command-fontify (or (vigil-kept--diff was became) "") #'diff-mode)
                   "\n"))
          ((and became (not was))
           (vigil-kept--heading
-           path (format "%s, as it was when the command ended" (vigil-kept--size after))
-           became)
+           path (format "after · %s" (vigil-kept--size after)) became)
           (vigil-kept--insert-text path (vigil-kept--text became)))
          ((and was ended after (not (alist-get 'bytes after)))
-          (vigil-kept--heading path "gone when the command ended"))
+          (vigil-kept--heading path "after · removed"))
          ((and (not was) (not became) after (alist-get 'bytes after)
                (not (alist-get 'bytes before)))
           (vigil-kept--heading
-           path (format "%s when the command ended: not kept, too big or not text"
-                        (vigil-kept--size after)))))
+           path (format "after · %s · not kept" (vigil-kept--size after)))))
         ;; And, while it runs, as it is now.
         (vigil-kept--now path call before)))))
 

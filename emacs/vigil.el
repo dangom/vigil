@@ -1234,6 +1234,10 @@ A text file highlighted in its mode; an image, as the image."
            (dolist (file files) (insert file "\n")))
           (t (vigil--insert-json response)))))
 
+(defvar vigil--rendering-agent nil
+  "While a call is drawn: the buffer of the agent it is of, where that is known.
+So that what is said of it can name the other calls of its agent.")
+
 (defvar vigil--kept-shown nil
   "While a call is drawn: the files of it that are shown as they were kept.
 So that a script is not shown twice, once as it is now.")
@@ -1300,6 +1304,7 @@ An edit alone is shown in `diff-mode'; everything else in a read-only view
 drawn for its kind."
   (let* ((inhibit-read-only t)
          (vigil--tidy t)
+         (vigil--rendering-agent agent)
          (call (cond ((vigil-call-p item) item)
                      ((vigil-subagent-p item) (vigil-subagent-call item))))
          (diff (and call (member (vigil-call-name call) '("Edit" "MultiEdit" "Write"))

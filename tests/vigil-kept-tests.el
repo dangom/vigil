@@ -87,27 +87,27 @@ what the command changed in it, and what it wrote that was not there before."
          ((path . ,(concat scratch "big.bin")) (bytes . 9000000) (mtime . 1.0)))
        '((stdout . "")))
       (let ((text (vigil-kept-tests--body "c1")))
-        (should (string-match-p "^Files\n# What it names outside the directory it ran in" text))
+        (should (string-match-p "^Files\n\n" text))
         ;; The script, as it was; highlighted as what it is.
         (should (string-match-p
-                 "drive\\.el  [0-9]+, as it was when the command began\n(message \"a\")\n(run-the-tests)\n"
+                 "drive\\.el  before · [0-9]+\n(message \"a\")\n(run-the-tests)\n"
                  text))
         (let ((at (string-match "run-the-tests" text)))
           (should (get-text-property (string-match "\"a\"" text) 'face text))
           (ignore at))
         ;; What the command changed in it.
         (should (string-match-p
-                 "drive\\.el  what the command changed in it\n@@[^\n]*@@\n-(message \"a\")\n\\+(message \"b\")\n"
+                 "drive\\.el  changed\n@@[^\n]*@@\n-(message \"a\")\n\\+(message \"b\")\n"
                  text))
         ;; What it wrote, which was not there.
-        (should (string-match-p "page\\.out  not there when the command began\n" text))
+        (should (string-match-p "page\\.out  before · not there\n" text))
         (should (string-match-p
-                 "page\\.out  [0-9]+, as it was when the command ended\nPASS 1\nPASS 2\nEND\n"
+                 "page\\.out  after · [0-9]+\nPASS 1\nPASS 2\nEND\n"
                  text))
         ;; What it removed, and what was not kept.
-        (should (string-match-p "gone\\.txt  [0-9]+, as it was when the command began\nbye\n" text))
-        (should (string-match-p "gone\\.txt  gone when the command ended\n" text))
-        (should (string-match-p "big\\.bin  8\\.6M when the command began: not kept" text))
+        (should (string-match-p "gone\\.txt  before · [0-9]+\nbye\n" text))
+        (should (string-match-p "gone\\.txt  after · removed\n" text))
+        (should (string-match-p "big\\.bin  before · 8\\.6M · not kept" text))
         ;; A script shown as it was kept is not shown again as it is now.
         (should (equal (vigil-kept-shown
                         (gethash "c1" (buffer-local-value 'vigil--calls
@@ -124,9 +124,9 @@ shown as it is now: its last lines.  Once it has ended, as it was kept."
       (vigil-kept-tests--report "PreToolUse" "c1" command `(((path . ,out))))
       (write-region "PASS 1\nPASS 2\nPASS 3\n" nil out nil 'silent)
       (let ((text (vigil-kept-tests--body "c1")))
-        (should (string-match-p "page\\.out  not there when the command began\n" text))
+        (should (string-match-p "page\\.out  before · not there\n" text))
         (should (string-match-p
-                 "page\\.out  as it is now, [0-9]+, changed [0-9]+s ago\n… 1 lines before these\nPASS 2\nPASS 3\n"
+                 "page\\.out  now · [0-9]+ · [0-9]+s ago\n… 1 lines above\nPASS 2\nPASS 3\n"
                  text)))
       ;; A file that has not changed since is not shown twice.
       (vigil-kept-tests--report
@@ -134,7 +134,69 @@ shown as it is now: its last lines.  Once it has ended, as it was kept."
        `(((path . ,out) (mtime . ,(+ 10 (float-time)))
           ,@(vigil-kept-tests--keep "PASS 1\nPASS 2\nPASS 3\n"))))
       (with-current-buffer (vigil-agent-buffer "kept.1") (vigil--scan (current-buffer)))
-      (should-not (string-match-p "as it is now" (vigil-kept-tests--body "c2"))))))
+      (should-not (string-match-p "  now · " (vigil-kept-tests--body "c2"))))))
+
+(ert-deftest vigil-kept-says-which-call-wrote-a-file ()
+  "Under a file a command named is the call that last wrote it before: a tool
+that writes files, or a command that sent what it printed there."
+  (vigil-kept-tests--with
+    (let* ((script (concat scratch "drive.el"))
+           (list (concat scratch "names.txt"))
+           (write (lambda (id tool input)
+                    (let ((directory (expand-file-name "kept.1" vigil-directory)))
+                      (make-directory directory t)
+                      (with-temp-file (expand-file-name
+                                       (format "1700000000.%06d-1-1.json"
+                                               (cl-incf vigil-kept-tests--n))
+                                       directory)
+                        (insert (json-serialize
+                                 `((hook_event_name . "PostToolUse") (tool_name . ,tool)
+                                   (tool_use_id . ,id) (cwd . "/tmp/proj")
+                                   (tool_input . ,input)
+                                   (tool_response . ((ok . t)))))))))))
+      (funcall write "w0" "Write" `((file_path . ,script) (content . "(first)\n")))
+      (funcall write "w1" "Write" `((file_path . ,script) (content . "(second)\n")))
+      (funcall write "w2" "Bash" `((command . ,(format "ls src | sort > %s" list))))
+      (funcall write "w3" "Bash" `((command . ,(format "cat %s" list))))
+      (vigil-kept-tests--report
+       "PostToolUse" "c1" (format "emacs --batch -l %s < %s" script list)
+       nil '((stdout . "")))
+      (vigil-kept-tests--report
+       "PreToolUse" "c1" (format "emacs --batch -l %s < %s" script list)
+       `(((path . ,script) ,@(vigil-kept-tests--keep "(second)\n"))
+         ((path . ,list) ,@(vigil-kept-tests--keep "a\nb\n"))))
+      (funcall write "w4" "Write" `((file_path . ,script) (content . "(after)\n")))
+      (let* ((agent (vigil-agent-buffer "kept.1"))
+             (calls (buffer-local-value 'vigil--calls agent))
+             (call (gethash "c1" calls)))
+        ;; The last before it, not one after; and a command that only read
+        ;; it is not one that wrote it.
+        (let ((vigil--rendering-agent agent))
+          (should (eq (vigil-kept--writer script call) (gethash "w1" calls)))
+          (should (eq (vigil-kept--writer list call) (gethash "w2" calls)))
+          (should-not (vigil-kept--writer (concat scratch "other") call))
+          (let ((text (with-temp-buffer (vigil--insert-body call) (buffer-string))))
+            (should (string-match-p
+                     "drive\\.el  before · [0-9]+\n  written by Write  [^\n]*drive\\.el"
+                     text))
+            (should (string-match-p "names\\.txt  [^\n]+\n  written by Bash  ls src | sort > " text))))
+        ;; Drawn of no agent, it says nothing of that.
+        (should-not (string-match-p "written by"
+                                    (with-temp-buffer (vigil--insert-body call)
+                                                      (buffer-string))))
+        ;; The ways a command writes a file.
+        (cl-flet ((writes (command)
+                    (vigil-kept--writes-p
+                     (vigil-call--make :name "Bash" :input `((command . ,command)))
+                     "/tmp/x.sh")))
+          (should (writes "cat > /tmp/x.sh <<'EOF'\necho\nEOF"))
+          (should (writes "echo hi >>/tmp/x.sh"))
+          (should (writes "make | tee -a /tmp/x.sh"))
+          (should (writes "cp a.sh /tmp/x.sh && chmod +x /tmp/x.sh"))
+          (should (writes "sed -i '' s/a/b/ /tmp/x.sh"))
+          (should-not (writes "cat /tmp/x.sh"))
+          (should-not (writes "cp /tmp/x.sh b.sh"))
+          (should-not (writes "echo hi > /tmp/x.sh.bak")))))))
 
 (ert-deftest vigil-kept-says-nothing-of-a-command-that-named-none ()
   "A call whose reports name no file has no such section; nor a file whose

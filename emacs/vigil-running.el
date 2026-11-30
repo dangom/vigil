@@ -71,27 +71,115 @@
             (lambda (name) (file-directory-p (expand-file-name name directory)))
             (directory-files directory nil "\\`[^.]"))))))
 
-(defun vigil-running--processes ()
-  "Every process: a hash table from pid to (PPID ARGS CPU RSS), by one `ps'.
-CPU is its share of a processor, in percent, as `ps' reckons it, and RSS
-the memory it has in use, in kilobytes."
+(defun vigil-running--elapsed (text)
+  "TEXT, how long `ps' says a process has gone ([[DD-]HH:]MM:SS), in seconds."
+  (when (string-match "\\`\\(?:\\(?:\\([0-9]+\\)-\\)?\\([0-9]+\\):\\)?\\([0-9]+\\):\\([0-9]+\\)\\'"
+                      text)
+    (+ (* 86400 (string-to-number (or (match-string 1 text) "0")))
+       (* 3600 (string-to-number (or (match-string 2 text) "0")))
+       (* 60 (string-to-number (match-string 3 text)))
+       (string-to-number (match-string 4 text)))))
+
+(defun vigil-running--read-processes ()
+  "Read into a table the processes this buffer lists, as `ps' printed them.
+See `vigil-running--processes'."
   (let ((table (make-hash-table)))
-    (with-temp-buffer
-      (when (eq 0 (ignore-errors
-                    (call-process "ps" nil '(t nil) nil
-                                  "axo" "pid=,ppid=,pcpu=,rss=,args=")))
-        (goto-char (point-min))
-        (while (re-search-forward
-                "^ *\\([0-9]+\\) +\\([0-9]+\\) +\\([0-9.,]+\\) +\\([0-9]+\\) \\(.*\\)$"
-                nil t)
-          (puthash (string-to-number (match-string 1))
-                   (list (string-to-number (match-string 2))
-                         (match-string 5)
-                         ;; Some locales print 12,5.
-                         (string-to-number (string-replace "," "." (match-string 3)))
-                         (string-to-number (match-string 4)))
-                   table))))
+    (goto-char (point-min))
+    (while (re-search-forward
+            "^ *\\([0-9]+\\) +\\([0-9]+\\) +\\([0-9]+\\) +\\([0-9:-]+\\) +\\([0-9.,]+\\) +\\([0-9]+\\) \\(.*\\)$"
+            nil t)
+      (puthash (string-to-number (match-string 1))
+               (list (string-to-number (match-string 2))
+                     (match-string 7)
+                     ;; Some locales print 12,5.
+                     (string-to-number (string-replace "," "." (match-string 5)))
+                     (string-to-number (match-string 6))
+                     (string-to-number (match-string 3))
+                     (vigil-running--elapsed (match-string 4)))
+               table))
     table))
+
+(defun vigil-running--processes ()
+  "Every process, by one `ps': pid to (PPID ARGS CPU RSS PGID ELAPSED).
+CPU is its share of a processor, in percent, as `ps' reckons it; RSS the
+memory it has in use, in kilobytes; PGID the group of processes it is of;
+and ELAPSED how long it has gone, in seconds."
+  (with-temp-buffer
+    (if (eq 0 (ignore-errors
+                (call-process "ps" nil '(t nil) nil
+                              "axo" "pid=,ppid=,pgid=,etime=,pcpu=,rss=,args=")))
+        (vigil-running--read-processes)
+      (make-hash-table))))
+
+;; A command may start something and let go of it: `(server &)', nohup, a
+;; program that makes a daemon of itself.  That is then under no process of
+;; the command's, and yet it is what the command waits for.
+
+(defvar vigil-running--detached (make-hash-table)
+  "The processes found to be a run's though they are under none of its own.")
+
+(defconst vigil-running--own-places
+  "\\`/\\(?:usr\\|bin\\|sbin\\|opt\\|System\\|Library\\|Applications\\|nix\\)/"
+  "Where the system's programs are: one of them is anybody's.")
+
+(defun vigil-running--detached-p (process run-pid command age processes)
+  "Whether PROCESS, of PROCESSES, is the run RUN-PID's though not under it.
+The run's command is COMMAND and it began AGE seconds ago.  It is, where it
+began no earlier than the run did, and either is of the run's own group of
+processes, or runs a file the command names that is not one of the
+system's: itself, or as the script of an interpreter."
+  (pcase-let ((`(,_ ,args ,_ ,_ ,group ,elapsed) process)
+              (leader (nth 4 (gethash run-pid processes))))
+    (and (numberp elapsed) (<= elapsed (+ age 2))
+         (or
+          ;; The run leads a group of its own, and this is of it.
+          (and (numberp group) (eql leader run-pid) (eql group run-pid))
+          ;; What it runs is a file the command names: itself, or the
+          ;; script it is the interpreter of.
+          (let* ((words (split-string (or args "") "[ \t]+" t))
+                 (program (if (and (cdr words)
+                                   (string-match-p
+                                    "\\`\\(?:\\(?:ba\\|z\\|da\\)?sh\\|env\\|python[0-9.]*\\|node\\|ruby\\|perl\\)\\'"
+                                    (file-name-nondirectory (car words))))
+                              (cl-find-if-not (lambda (word) (string-prefix-p "-" word))
+                                              (cdr words))
+                            (car words))))
+            (and program
+                 (string-prefix-p "/" program)
+                 (> (length program) 4)
+                 (not (string-match-p vigil-running--own-places program))
+                 (string-search program command)
+                 t))))))
+
+(defun vigil-running--adopt (runs processes children)
+  "Put under each of RUNS, in CHILDREN, the processes it started and let go of.
+So that what a run uses and is doing counts them.  RUNS are runs as cooked
+reads them; PROCESSES and CHILDREN as for `vigil-running--usage'.  CHILDREN
+is changed, and given."
+  (clrhash vigil-running--detached)
+  (let ((taken (make-hash-table))
+        (now (float-time)))
+    (dolist (run runs)
+      (when (gethash (plist-get run :pid) processes)
+        (dolist (pid (vigil-running--tree (plist-get run :pid) children))
+          (puthash pid t taken))))
+    (dolist (run runs)
+      (let ((pid (plist-get run :pid))
+            (command (or (plist-get run :label) ""))
+            (age (- now (or (plist-get run :started) now))))
+        (when (gethash pid processes)
+          (maphash
+           (lambda (other entry)
+             (when (and (not (gethash other taken))
+                        ;; Not one whose own parent is already the run's.
+                        (not (gethash (car entry) vigil-running--detached))
+                        (vigil-running--detached-p entry pid command age processes))
+               (puthash other t vigil-running--detached)
+               (dolist (under (vigil-running--tree other children))
+                 (puthash under t taken))
+               (push other (gethash pid children))))
+           processes)))))
+  children)
 
 (defun vigil-running--children (processes)
   "The processes each of PROCESSES started: a hash table from pid to pids."
@@ -117,8 +205,17 @@ CHILDREN is PROCESSES' `vigil-running--children', if already reckoned."
   (let* ((children (or children (vigil-running--children processes)))
          (leaves (cl-remove-if (lambda (p) (gethash p children))
                                (cdr (vigil-running--tree pid children)))))
-    (string-join (delete-dups (mapcar (lambda (p) (nth 1 (gethash p processes)))
-                                      leaves))
+    (string-join (delete-dups
+                  (mapcar (lambda (p)
+                            (concat
+                             ;; One the command let go of, or one under it.
+                             (if (cl-some (lambda (root)
+                                            (memq p (vigil-running--tree root children)))
+                                          (hash-table-keys vigil-running--detached))
+                                 "detached: "
+                               "")
+                             (nth 1 (gethash p processes))))
+                          leaves))
                  "  ·  ")))
 
 (defun vigil-running--usage (pid processes &optional children)
@@ -322,6 +419,7 @@ AGENT is the session's agent buffer, where it is open here."
     (setq vigil-running-runs (make-hash-table :test #'equal))
     (pcase-dolist (`(,run ,agent ,_session) runs)
       (puthash (plist-get run :id) (cons run agent) vigil-running-runs))
+    (ignore-errors (vigil-running--adopt (mapcar #'car runs) processes children))
     (ignore-errors
       (vigil-running--look (mapcar #'car runs) processes children))
     (mapcar
@@ -505,17 +603,20 @@ command is not touched."
     (unless run (user-error "No command on this line"))
     (let ((buffer (get-buffer-create "*vigil files*"))
           (draw (lambda (&rest _)
-                  (let ((inhibit-read-only t)
-                        (processes (vigil-running--processes)))
+                  (let* ((inhibit-read-only t)
+                         (processes (vigil-running--processes))
+                         ;; With the others, so that what is known of them stays.
+                         (runs (let ((runs (mapcar #'car (vigil-running--live))))
+                                 (if (cl-find (plist-get run :id) runs
+                                              :key (lambda (r) (plist-get r :id))
+                                              :test #'equal)
+                                     runs
+                                   (cons run runs)))))
                     (ignore-errors
                       (vigil-running--look
-                       ;; With the others, so that what is known of them stays.
-                       (let ((runs (mapcar #'car (vigil-running--live))))
-                         (if (cl-find (plist-get run :id) runs
-                                      :key (lambda (r) (plist-get r :id)) :test #'equal)
-                             runs
-                           (cons run runs)))
-                       processes (vigil-running--children processes)))
+                       runs processes
+                       (vigil-running--adopt runs processes
+                                             (vigil-running--children processes))))
                     (erase-buffer)
                     (vigil-running--insert-files run)
                     (vigil--link-files (point-min) (point-max) default-directory)

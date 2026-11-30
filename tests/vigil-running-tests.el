@@ -21,6 +21,50 @@ Of ROWS (PID PPID ARGS [CPU RSS])."
     (dolist (row rows) (puthash (car row) (cdr row) table))
     table))
 
+(ert-deftest vigil-running-finds-what-a-command-let-go-of ()
+  "A process a command started and let go of is under none of its own, and is
+its all the same: it runs a file the command names, or is of the command's
+own group, and began no earlier than the command."
+  (with-temp-buffer
+    (insert "  100     1   100    02:00   0.0   900 bash -c (/tmp/drive pagetest &); for i in 1 2; do sleep 2; done
+  101   100   100    00:01   0.0   100 sleep 2
+  150     1   150    01:58   0.0   200 /bin/sh /tmp/drive pagetest
+  151   150   150    01:57  93.5 81234 emacs --batch -l /tmp/pagetest-drive.el
+  160     1   160 1-02:03:04   0.0   300 /bin/sh /tmp/drive pagetest
+  170     1   170    01:00   0.0   300 /usr/bin/tail -f /tmp/drive
+  200     1   200    00:30   0.0   400 bash -c make test
+  201     1   200    00:20   5,5   500 worker --serve
+  300     1    90    00:10   0.0   100 unrelated
+")
+    (let* ((processes (vigil-running--read-processes))
+           (children (vigil-running--children processes))
+           (now (float-time))
+           (runs (list (list :id "a" :pid 100 :started (- now 120)
+                             :label "(/tmp/drive pagetest &); for i in 1 2; do sleep 2; done")
+                       (list :id "b" :pid 200 :started (- now 30) :label "make test"))))
+      (should (equal (gethash 151 processes)
+                     '(150 "emacs --batch -l /tmp/pagetest-drive.el" 93.5 81234 150 117)))
+      (should (= (nth 5 (gethash 160 processes)) (+ 86400 7384)))
+      (should (= (nth 2 (gethash 201 processes)) 5.5))
+      ;; Before: only what is under it.
+      (should (equal (vigil-running--now 100 processes children) "sleep 2"))
+      (vigil-running--adopt runs processes children)
+      ;; What runs the file it names, and what is under that; not the one
+      ;; that began a day before it, nor a program of the system's.
+      (should (equal (sort (vigil-running--tree 100 children) #'<) '(100 101 150 151)))
+      (should (equal (vigil-running--now 100 processes children)
+                     "detached: emacs --batch -l /tmp/pagetest-drive.el  ·  sleep 2"))
+      (should (equal (vigil-running--usage 100 processes children) '(93.5 . 82434)))
+      ;; Of its own group, though it names nothing of it.
+      (should (equal (sort (vigil-running--tree 200 children) #'<) '(200 201)))
+      (should (equal (vigil-running--now 200 processes children) "detached: worker --serve"))
+      ;; Done again, nothing is counted twice.
+      (let ((children (vigil-running--children processes)))
+        (vigil-running--adopt runs processes children)
+        (vigil-running--adopt runs processes children)
+        (should (equal (sort (vigil-running--tree 100 children) #'<) '(100 101 150 151)))))
+    (clrhash vigil-running--detached)))
+
 (ert-deftest vigil-running-says-what-a-command-is-doing-now ()
   "The processes at the bottom of the tree under a run are what it is doing."
   (let ((table (vigil-running-tests--table

@@ -1160,6 +1160,75 @@ Those that only looked are left out unless asked for."
                        vigil-status-changelog)
                'face 'vigil-ui-dim)))))
 
+(defun vigil-status--asks (index)
+  "The requests made in the turn INDEX of this session, the oldest first."
+  (cdr (assq index (plist-get vigil-status--context :asks))))
+
+(defun vigil-status--cost-said (requests &optional parts)
+  "What REQUESTS come to at list prices, said; nil where no price is known.
+With PARTS, of what: read from the cache, written to it, read afresh, and
+what the agent wrote."
+  (when-let* ((cost (vigil-tokens-cost requests)))
+    (pcase-let ((`(,total ,read ,fresh ,kept ,wrote) cost))
+      (if (not parts)
+          (vigil-tokens-dollars total)
+        (format "%s   cache read %s · cache write %s · uncached %s · output %s"
+                (vigil-tokens-dollars total) (vigil-tokens-dollars read)
+                (vigil-tokens-dollars kept) (vigil-tokens-dollars fresh)
+                (vigil-tokens-dollars wrote))))))
+
+(defun vigil-status--rebuild-why (why idle)
+  "Why the cache was rebuilt, in a few words: WHY, and how long it was IDLE."
+  (pcase why
+    ('idle (format "idle %s" (vigil-status--duration (or idle 0))))
+    ('summarized "summarized")
+    (_ "prefix changed")))
+
+(defun vigil-status--cache-said (ledger)
+  "How LEDGER's requests used the cache, in a line; nil where nothing is known."
+  (when-let* ((requests (vigil-tokens-requests ledger))
+              (share (vigil-tokens-cached-share requests)))
+    (let ((rebuilds (vigil-tokens-rebuilds ledger)))
+      (format "%d%% read from cache%s"
+              (floor (* 100 share))
+              (if rebuilds
+                  (format " · rebuilt %s, %s"
+                          (if (cdr rebuilds) (format "%d times" (length rebuilds)) "once")
+                          (or (vigil-status--cost-said (mapcar #'car rebuilds))
+                              (vigil-tokens-said
+                               (cl-loop for (request) in rebuilds
+                                        sum (vigil-tokens-request-context request)))))
+                "")))))
+
+(defun vigil-status--insert-rebuilds (ledger width)
+  "Insert where LEDGER's cache was rebuilt: when, how much, at what cost, and why.
+Nothing, where it never was."
+  (when-let* ((rebuilds (vigil-tokens-rebuilds ledger)))
+    (vigil-ui-heading "Cache rebuilt")
+    (let ((turn-of (lambda (request)
+                     (car (cl-find-if (lambda (entry) (memq request (cdr entry)))
+                                      (plist-get vigil-status--context :asks))))))
+      (vigil-ui-insert-table
+       '((:title "#" :right t) (:title "When") (:title "Written" :right t)
+         (:title "Cost" :right t) (:title "Why" :flex t))
+       (mapcar (pcase-lambda (`(,request ,why ,idle))
+                 (list (if-let* ((index (funcall turn-of request)))
+                           (number-to-string index)
+                         "")
+                       (if (plist-get request :time)
+                           (vigil-status--clock (plist-get request :time))
+                         "")
+                       (vigil-tokens-said (+ (or (plist-get request :kept) 0)
+                                             (or (plist-get request :kept-hour) 0)))
+                       (or (vigil-status--cost-said (list request)) "")
+                       (vigil-status--rebuild-why why idle)))
+               rebuilds)
+       (mapcar (pcase-lambda (`(,request . ,_))
+                 (when-let* ((index (funcall turn-of request)))
+                   (list 'vigil-status-turn index)))
+               rebuilds)
+       width))))
+
 (defun vigil-status--insert-context ()
   "Insert the context view: what the agent's context is made of, and how it grew.
 Of what sectors it is now, each with what is of it beside the list or under
@@ -1190,14 +1259,13 @@ conversation that can be read.  Claude Code's is read; pi's is not.\n")
                                   "; ")))
            ("Carried" . ,(let ((requests (vigil-tokens-ledger-requests ledger)))
                            (and (> requests 0)
-                                (format "%s tokens read, over %s: each thing, by each request made while it was in"
+                                (format "%s over %s"
                                         (vigil-tokens-said
                                          (vigil-tokens-carried-sum
                                           ledger (vigil-tokens-items ledger t)))
                                         (vigil-ui-plural requests "request")))))
-           ("Counted" . ,(propertize
-                          "each request's context, and what the agent wrote; what came in between is shared out by its length"
-                          'face 'vigil-ui-dim))))
+           ("Cost" . ,(vigil-status--cost-said (vigil-tokens-requests ledger) t))
+           ("Cache" . ,(vigil-status--cache-said ledger))))
         (insert "\n  " (vigil-status--sectors-bar sums (max 10 (- width 4))) "\n\n")
         (vigil-status--insert-sectors
          sums width
@@ -1206,7 +1274,8 @@ conversation that can be read.  Claude Code's is read; pi's is not.\n")
         (pcase-let ((`(,header . ,lines)
                      (vigil-ui-table
                       '((:title "#" :right t) (:title "When") (:title "Context" :right t)
-                        (:title "Added" :right t) (:title "Of what") (:title "Prompt" :flex t))
+                        (:title "Added" :right t) (:title "Cost" :right t)
+                        (:title "Of what") (:title "Prompt" :flex t))
                       (mapcar
                        (lambda (turn)
                          (let ((entry (assq (plist-get turn :index) added)))
@@ -1217,6 +1286,10 @@ conversation that can be read.  Claude Code's is read; pi's is not.\n")
                                  (if entry
                                      (concat "+" (vigil-tokens-said
                                                   (vigil-tokens-sum (cddr entry))))
+                                   "")
+                                 (if-let* ((cost (vigil-tokens-cost
+                                                  (vigil-status--asks (plist-get turn :index)))))
+                                     (vigil-tokens-dollars (car cost))
                                    "")
                                  (vigil-status--sectors-bar-in-list (cddr entry) most)
                                  (or (vigil-survey-step-text (plist-get turn :prompt)) ""))))
@@ -1235,6 +1308,7 @@ conversation that can be read.  Claude Code's is read; pi's is not.\n")
               (setq summaries (butlast summaries)))
             (insert (apply #'propertize (concat (pop lines) "\n")
                            (vigil-status--turn-properties turn)))))
+        (vigil-status--insert-rebuilds ledger width)
         (let ((biggest (vigil-status--biggest items vigil-status-context-biggest)))
           (vigil-ui-heading "The biggest in it now"
                             (format "%d of %d" (length biggest) (length items)))
@@ -1477,7 +1551,8 @@ how long each on average, and the longest."
   "Insert the programs view: what the session's commands used, how often.
 Each program, and each script one was given: in how many commands, how long
 the ones it led took and how much of all the time that is, how long all of
-them took, on average and at most, how many failed, and where it is.  Under its line or beside the list, the commands that used it.  Then the
+them took, on average and at most, how many failed, and where it is.  Under
+its line or beside the list, the commands that used it.  Then the
 agent's own tools, counted the same way."
   (let* ((entries (vigil-status--programs))
          (width (vigil-ui-width))
@@ -1492,12 +1567,9 @@ agent's own tools, counted the same way."
        `(("Programs" . ,(format "%d, in %s that took %s in all" (length entries)
                                 (vigil-ui-plural (length commands) "command")
                                 (vigil-status--duration total)))
-         ("Counted" . ,(propertize
-                        "a command once for each program it ran.  Led is the time of the commands a program led: where it was not only given another's output, as grep is in `make | grep'.  Took is the time of every command it was in"
-                        'face 'vigil-ui-dim))
          ("Order" . ,(concat (if vigil-status--by-duration
-                                 "the one that led for longest first"
-                               "the most used first")
+                                 "longest led first"
+                               "most used first")
                              "   " (propertize "D" 'face 'vigil-ui-key)
                              (propertize " changes it" 'face 'vigil-ui-dim)))))
       (insert "\n")
@@ -1548,7 +1620,7 @@ agent's own tools, counted the same way."
         (let ((name (or (vigil-survey-step-name (cdr row)) "?")))
           (push row (alist-get name tools nil nil #'equal))))
       (setq tools (sort tools (lambda (a b) (> (length (cdr a)) (length (cdr b))))))
-      (vigil-ui-heading "The agent's tools" "every call, a command or not")
+      (vigil-ui-heading "Agent tools")
       (vigil-ui-insert-table
        '((:title "Calls" :right t) (:title "Took" :right t) (:title "Mean" :right t)
          (:title "Longest" :right t) (:title "Tool" :flex t))
@@ -1556,6 +1628,184 @@ agent's own tools, counted the same way."
                  (append (vigil-status--measures rows) (list name)))
                tools)
        nil width))))
+
+;;;; What was done again
+
+(defun vigil-status--prompts-said (rows)
+  "The prompts ROWS, each (TURN . CALL), were under: their numbers, a few."
+  (let ((under (sort (delete-dups (mapcar (lambda (row) (plist-get (car row) :index)) rows))
+                     #'<)))
+    (concat (mapconcat #'number-to-string (seq-take under 6) " ")
+            (if (> (length under) 6) " …" ""))))
+
+(defun vigil-status--rework-commands ()
+  "The commands this session ran more than once: ((COMMAND . ROWS) ...).
+ROWS are its runs, each (TURN . CALL), as they ran.  Those that took longest
+in all first."
+  (let ((of (make-hash-table :test #'equal)) (order nil))
+    (dolist (turn vigil-status--turns)
+      (dolist (call (plist-get turn :calls))
+        (when-let* (((eq (vigil-survey-step-kind call) 'command))
+                    (command (vigil-survey-step-command call))
+                    ((stringp command))
+                    (command (string-trim command)))
+          (unless (gethash command of) (push command order))
+          (push (cons turn call) (gethash command of)))))
+    (sort (cl-loop for command in (nreverse order)
+                   for rows = (reverse (gethash command of))
+                   when (cdr rows) collect (cons command rows))
+          (lambda (a b) (> (vigil-status--rows-took (cdr a))
+                           (vigil-status--rows-took (cdr b)))))))
+
+(defun vigil-status--rework-reads ()
+  "The files this session read more than once: ((FILE TOKENS AGAIN . ITEMS) ...).
+TOKENS is what the reads came to in all, AGAIN what all but the first did,
+and ITEMS the reads, as its context has them.  The one read again for most
+first."
+  (when-let* ((ledger (plist-get vigil-status--context :ledger)))
+    (sort (cl-loop for (file tokens . items)
+                   in (vigil-status--by-file
+                       (seq-filter (lambda (item) (eq (vigil-tokens-item-sector item) 'read))
+                                   (vigil-tokens-items ledger t)))
+                   when (and (cdr items)
+                             ;; A file: not a directory a command went to, nor
+                             ;; a pattern that names many.
+                             (not (string-match-p "[*?]" file))
+                             (not (file-directory-p
+                                   (expand-file-name file (or vigil-status--root "/")))))
+                   collect (let ((first (/ (vigil-tokens-size (car items))
+                                           (max 1 (length (vigil-tokens-item-files
+                                                           (car items)))))))
+                             (cons file (cons tokens (cons (max 0.0 (- tokens first)) items)))))
+          (lambda (a b) (> (nth 2 a) (nth 2 b))))))
+
+(defun vigil-status--rework-edits ()
+  "The files this session wrote more than once: ((FILE WRITTEN STANDS . ROWS) ...).
+WRITTEN is how many lines its edits wrote in all; STANDS how many lines the
+file has more than when the session began, as the snapshots say, or nil
+where they say nothing; ROWS the edits, each (TURN . CALL).  The one with
+most written that does not stand first."
+  (let ((of (make-hash-table :test #'equal)) (order nil)
+        (changes (plist-get vigil-status--built :changes)))
+    (dolist (turn vigil-status--turns)
+      (dolist (call (plist-get turn :calls))
+        (when-let* (((eq (vigil-survey-step-kind call) 'edit))
+                    (file (vigil-survey-step-file call))
+                    (file (vigil-status--file-said file)))
+          (unless (gethash file of) (push file order))
+          (push (cons turn call) (gethash file of)))))
+    (sort (cl-loop for file in (nreverse order)
+                   for rows = (reverse (gethash file of))
+                   when (cdr rows)
+                   collect (let ((change (cl-find file changes
+                                                  :key (lambda (change) (plist-get change :file))
+                                                  :test #'equal)))
+                             (cons file
+                                   (cons (cl-loop for (_ . call) in rows
+                                                  sum (or (vigil-survey-step-lines call) 0))
+                                         (cons (and changes
+                                                    (or (plist-get change :added) 0))
+                                               rows)))))
+          (lambda (a b) (> (- (nth 1 a) (or (nth 2 a) 0))
+                           (- (nth 1 b) (or (nth 2 b) 0)))))))
+
+(defun vigil-status--insert-rework ()
+  "Insert the rework view: what the session did more than once.
+The commands it ran again, with how many of the runs failed; the files it
+read again, and what the reads after the first came to; and the files it
+wrote again, with how much of what it wrote stands."
+  (let* ((commands (vigil-status--rework-commands))
+         (reads (vigil-status--rework-reads))
+         (edits (vigil-status--rework-edits))
+         (width (vigil-ui-width))
+         (failed (lambda (rows)
+                   (cl-count 'failed rows
+                             :key (lambda (row) (vigil-survey-step-status (cdr row))))))
+         (written (cl-loop for (_ lines . _) in edits sum lines))
+         (stands (and edits (cl-every (lambda (entry) (nth 2 entry)) edits)
+                      (cl-loop for (_ lines kept . _) in edits sum (min lines kept)))))
+    (vigil-ui-sheet
+     `(("Rerun" . ,(and commands
+                        (format "%s · %d runs · %d failed · %s"
+                                (vigil-ui-plural (length commands) "command")
+                                (cl-loop for (_ . rows) in commands sum (length rows))
+                                (cl-loop for (_ . rows) in commands
+                                         sum (funcall failed rows))
+                                (vigil-status--duration
+                                 (cl-loop for (_ . rows) in commands
+                                          sum (vigil-status--rows-took rows))))))
+       ("Reread" . ,(and reads
+                         (format "%s · %s tokens again"
+                                 (vigil-ui-plural (length reads) "file")
+                                 (vigil-tokens-said
+                                  (cl-loop for (_ _ again . _) in reads sum again)))))
+       ("Rewritten" . ,(and edits
+                            (concat
+                             (format "%s · %d lines written"
+                                     (vigil-ui-plural (length edits) "file") written)
+                             (if (and stands (> written 0))
+                                 (format " · %d stand (%d%%)" stands
+                                         (round (* 100 (/ (float stands) written))))
+                               ""))))))
+    (unless (or commands reads edits)
+      (insert "Nothing was done twice.\n"))
+    (when commands
+      (vigil-ui-heading "Commands run again")
+      (vigil-ui-insert-table
+       '((:title "Runs" :right t) (:title "Failed" :right t) (:title "Took" :right t)
+         (:title "Prompts") (:title "Command" :flex t))
+       (mapcar (pcase-lambda (`(,_ . ,rows))
+                 (let ((bad (funcall failed rows)))
+                   (list (number-to-string (length rows))
+                         (if (> bad 0)
+                             (propertize (number-to-string bad) 'face 'vigil-ui-bad)
+                           "")
+                         (vigil-status--duration (vigil-status--rows-took rows))
+                         (vigil-status--prompts-said rows)
+                         (vigil-status--call-said (cdr (car (last rows)))))))
+               commands)
+       ;; A line is its command's last run.
+       (mapcar (pcase-lambda (`(,_ . ,rows))
+                 (let ((last (car (last rows))))
+                   (list 'vigil-status-call (vigil-survey-step-id (cdr last))
+                         'vigil-status-turn (plist-get (car last) :index))))
+               commands)
+       width))
+    (when reads
+      (let ((turns (vigil-status--context-turns)))
+        (vigil-ui-heading "Files read again")
+        (vigil-ui-insert-table
+         '((:title "Reads" :right t) (:title "Tokens" :right t) (:title "Again" :right t)
+           (:title "Prompts") (:title "File" :flex t))
+         (mapcar (pcase-lambda (`(,file ,tokens ,again . ,items))
+                   (list (number-to-string (length items))
+                         (vigil-tokens-said tokens)
+                         (vigil-tokens-said again)
+                         (let ((under (sort (delete-dups
+                                             (delq nil (mapcar (lambda (item)
+                                                                 (gethash item turns))
+                                                               items)))
+                                            #'<)))
+                           (concat (mapconcat #'number-to-string (seq-take under 6) " ")
+                                   (if (> (length under) 6) " …" "")))
+                         file))
+                 reads)
+         (mapcar (pcase-lambda (`(,file . ,_)) (list 'vigil-status-path file)) reads)
+         width)))
+    (when edits
+      (vigil-ui-heading "Files written again")
+      (vigil-ui-insert-table
+       '((:title "Edits" :right t) (:title "Written" :right t) (:title "Stands" :right t)
+         (:title "Prompts") (:title "File" :flex t))
+       (mapcar (pcase-lambda (`(,file ,lines ,kept . ,rows))
+                 (list (number-to-string (length rows))
+                       (number-to-string lines)
+                       (if kept (number-to-string kept) "")
+                       (vigil-status--prompts-said rows)
+                       file))
+               edits)
+       (mapcar (pcase-lambda (`(,file . ,_)) (list 'vigil-status-path file)) edits)
+       width))))
 
 ;;;; Which there are, and the lines above them
 
@@ -1565,6 +1815,7 @@ agent's own tools, counted the same way."
     (answers "a" "Answers" vigil-status--insert-answers)
     (commands "c" "Commands" vigil-status--insert-commands)
     (programs "m" "Programs" vigil-status--insert-programs)
+    (rework "e" "Rework" vigil-status--insert-rework)
     (subagents "u" "Subagents" vigil-status--insert-subagents)
     (changes "l" "Changes" vigil-status--insert-changes)
     (build "b" "Build" vigil-status--insert-build)

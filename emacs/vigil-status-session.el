@@ -575,7 +575,9 @@ A plist, or nil where its file is not named or cannot be read, as pi's is
 not.  :ledger, as vigil-tokens.el reads the file the last prompt names;
 :turns, for each turn that added to it, (INDEX CONTEXT . ITEMS): the
 context its last request read, and what came in under its prompt, the
-oldest first.  What came in under a prompt that is none of TURNS' -- what
+oldest first; :asks, for each turn, (INDEX . REQUESTS): the requests made
+in it, as `vigil-tokens-requests' gives them.  What came in under a prompt
+that is none of TURNS' -- what
 a subagent handed back -- is the turn's before it."
   (when-let* ((turns turns)
               (file (cdr (vigil-status--prompt-said session (car (last turns)))))
@@ -592,7 +594,16 @@ a subagent handed back -- is the turn's before it."
                          (car (push (list index nil) found)))))
           (when context (setf (cadr entry) context))
           (setf (cddr entry) (append (cddr entry) items))))
-      (list :ledger ledger :turns (nreverse found)))))
+      ;; Its requests, by the turn each was made in, the same way.
+      (let ((index (plist-get (car turns) :index))
+            asked)
+        (dolist (request (vigil-tokens-requests ledger))
+          (let ((prompt (plist-get request :prompt)))
+            (setq index (or (and (stringp prompt) (cdr (assoc prompt ids))) index))
+            (push request (alist-get index asked))))
+        (list :ledger ledger :turns (nreverse found)
+              :asks (mapcar (lambda (entry) (cons (car entry) (reverse (cdr entry))))
+                            asked))))))
 
 ;;;; Reading all of it
 

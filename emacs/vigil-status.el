@@ -279,6 +279,11 @@ only looked is listed for it, with the others that did."
   (interactive)
   (vigil-status--show 'programs))
 
+(defun vigil-status-show-rework ()
+  "Show what the session did more than once: commands, reads and edits."
+  (interactive)
+  (vigil-status--show 'rework))
+
 (defun vigil-status-show-subagents ()
   "Show the session's subagents: what each was asked, did, and reported."
   (interactive)
@@ -669,6 +674,7 @@ nothing of the question."
     ("a" "Answers alone" vigil-status-show-answers)
     ("c" "Commands, and how long" vigil-status-show-commands)
     ("m" "Programs they ran, and how often" vigil-status-show-programs)
+    ("e" "Rework: what was done again" vigil-status-show-rework)
     ("u" "Subagents, and what each did" vigil-status-show-subagents)
     ("l" "Changes: what is changing now" vigil-status-show-changes)
     ("b" "Build: prompts and commits" vigil-status-show-build)
@@ -701,6 +707,7 @@ nothing of the question."
 (define-key vigil-status-mode-map (kbd "a") #'vigil-status-show-answers)
 (define-key vigil-status-mode-map (kbd "c") #'vigil-status-show-commands)
 (define-key vigil-status-mode-map (kbd "m") #'vigil-status-show-programs)
+(define-key vigil-status-mode-map (kbd "e") #'vigil-status-show-rework)
 (define-key vigil-status-mode-map (kbd "u") #'vigil-status-show-subagents)
 (define-key vigil-status-mode-map (kbd "l") #'vigil-status-show-changes)
 (define-key vigil-status-mode-map (kbd "b") #'vigil-status-show-build)

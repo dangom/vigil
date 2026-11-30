@@ -645,7 +645,7 @@ or the prompt at point is made of.  A command in it leads to the commands."
                 (should (string-match-p "^Context +11k tokens now$" text))
                 (should (string-match-p "^Summarized +at [^\n]+, from 11k to 10k$" text))
                 ;; What every request read, all together.
-                (should (string-match-p "^Carried +[0-9]+k tokens read, over [0-9]+ requests: " text))
+                (should (string-match-p "^Carried +[0-9]+k over [0-9]+ requests$" text))
                 ;; A bar of it, mostly the system's, and a line a sector.
                 (should (string-match-p "^  ═+▞+░+$" text))
                 (should (string-match-p "^  ═ +System +10k +93% +the system prompt" text))
@@ -816,7 +816,7 @@ its line and beside the list; and the agent's own tools."
       (should (string-match-p "m Programs" tab-line-format))
       (let ((text (buffer-string)))
         (should (string-match-p "^Programs +5, in 4 commands that took " text))
-        (should (string-match-p "^Order +the most used first +D changes it$" text))
+        (should (string-match-p "^Order +most used first +D changes it$" text))
         ;; `make test' twice, 3 and 7 seconds: the most used is first.
         (should (string-match-p "Program +Where\n +2 +10s +[<0-9]+% +10s +5\\.0s +7\\.0s +make\\b" text))
         ;; What a wrapper ran, and what it was piped to, are used too.
@@ -825,7 +825,7 @@ its line and beside the list; and the agent's own tools."
         ;; One named by where it is in the project is named so.
         (should (string-match-p "^ +1 [^\n]* lint *$" text))
         ;; The agent's tools: every call.
-        (should (string-match-p "^The agent's tools  every call, a command or not$" text))
+        (should (string-match-p "^Agent tools$" text))
         (should (string-match-p "^ +4 +[^\n]+ +Bash$" text))
         (should (string-match-p "^ +1 +[^\n]* +Edit$" text)))
       ;; Under a program's line, the commands that used it, the longest first.
@@ -842,7 +842,7 @@ its line and beside the list; and the agent's own tools."
       ;; By how long its commands took: the same here, and `D' says so.
       (vigil-status-by-duration)
       (should (eq vigil-status--view 'programs))
-      (should (string-match-p "^Order +the one that led for longest first" (buffer-string))))
+      (should (string-match-p "^Order +longest led first" (buffer-string))))
     ;; Beside the list, the program at point is its commands.
     (let ((vigil-status-tests--detail t))
       (vigil-status-tests--in-buffer
@@ -857,13 +857,67 @@ its line and beside the list; and the agent's own tools."
             (should (string-match-p "make .*in 2 commands .*10s in all" header-line-format))
             (should (string-match-p "^Took +10s in all, 5\\.0s each on average, 7\\.0s at most$"
                                     text))
-            (should (string-match-p "^Led +2 of them, 10s: " text))
+            (should (string-match-p "^Led +2 commands, 10s$" text))
             (should (string-match-p "^With +timeout 1 +tail 1$" text))
-            (should (string-match-p "^The commands that used it  the longest first$" text))
+            (should (string-match-p "^Commands  longest first$" text))
             (should (string-match-p "^ +2 +[^\n]+ 7\\.0s +timeout 60 make test | tail -3$" text)))
           (goto-char (point-min))
           (search-forward "Run the tests")
           (should (equal (get-text-property (point) 'vigil-status-call) "c1")))))))
+
+(ert-deftest vigil-status-shows-what-was-done-again ()
+  "The rework view: the commands run more than once and how many runs failed,
+and the files written more than once with how many lines were written."
+  (skip-unless (executable-find "git"))
+  (vigil-status-tests--with-session
+    (let ((edit (lambda (seconds id text)
+                  (vigil-status-tests--write
+                   "proj.1" seconds
+                   (vigil-status-tests--call
+                    "PostToolUse" "Edit" id
+                    `((file_path . ,(concat root "c.txt")) (old_string . "x")
+                      (new_string . ,text))
+                    '(tool_response . ((ok . t))))))))
+      (vigil-status-tests--write
+       "proj.1" 1 (vigil-status-tests--call "PreToolUse" "Bash" "c4" '((command . "make test"))))
+      (vigil-status-tests--write
+       "proj.1" 4 (append (vigil-status-tests--call
+                           "PostToolUseFailure" "Bash" "c4" '((command . "make test")))
+                          '((error . "Exit code 2"))))
+      (funcall edit 1 "e2" "one\ntwo\nthree\n")
+      (vigil-status-tests--write
+       "proj.1" 1 (vigil-status-tests--call
+                   "PostToolUse" "Write" "e3"
+                   `((file_path . ,(concat root "new.txt")) (content . "only once\n"))
+                   '(tool_response . ((ok . t))))))
+    (vigil-status-tests--in-buffer
+      (should (eq (lookup-key vigil-status-mode-map "e") #'vigil-status-show-rework))
+      (vigil-status-show-rework)
+      (should (string-match-p "e Rework" tab-line-format))
+      (let ((text (buffer-string)))
+        ;; `make test' under both prompts: 3 and 4 seconds, the second failed.
+        (should (string-match-p "^Rerun +1 command · 2 runs · 1 failed · 7\\.0s$" text))
+        (should (string-match-p
+                 "^Commands run again\n +Runs +Failed +Took +Prompts +Command\n +2 +1 +7\\.0s +1 2 +make test$"
+                 text))
+        ;; c.txt was edited twice, the second writing three lines; a file
+        ;; written once is not rework.
+        (should (string-match-p "^Rewritten +1 file · 3 lines written" text))
+        (should (string-match-p
+                 "^Files written again\n +Edits +Written +Stands +Prompts +File\n +2 +3 [^\n]*c\\.txt$"
+                 text))
+        (should-not (string-match-p "new\\.txt" text))
+        (should-not (string-match-p "serve\\|lint" text)))
+      ;; A line is its command's last run.
+      (goto-char (point-min))
+      (re-search-forward "make test$")
+      (should (equal (get-text-property (1- (point)) 'vigil-status-call) "c4")))
+    ;; How many lines an edit writes.
+    (should (= (vigil-survey--written '((content . "a\nb\n"))) 2))
+    (should (= (vigil-survey--written '((new_string . "a"))) 1))
+    (should (= (vigil-survey--written '((edits . (((new_string . "a\nb")) ((new_string . "c")))))) 3))
+    (should (= (vigil-survey--written '((new_string . ""))) 0))
+    (should-not (vigil-survey--written '((command . "ls"))))))
 
 (ert-deftest vigil-status-lays-a-command-out-to-be-read ()
   "A command shown whole is laid out by shfmt and highlighted, the program

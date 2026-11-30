@@ -14,6 +14,17 @@ The version is in three places, kept the same: here, `VIGIL_VERSION` in `bin/vig
 
 ### Added
 
+- `M-x vigil` has a view of what was done again, `e`: the commands run more than once
+  with how many runs failed, the files read more than once with what the reads after
+  the first came to, and the files written more than once with how many of the lines
+  written stand; each with the prompts it happened under.
+- The context view says what the requests cost, part by part, at the prices of
+  `vigil-tokens-prices`; how much of what they read came from the cache; what each
+  prompt's requests came to; and each request that rebuilt the cache, with what that
+  cost and why. `vigil-tokens-requests`, `vigil-tokens-cost`, `vigil-tokens-rebuilds`.
+- `M-x vigil-running` counts under a command the processes it started and let go of,
+  and says what they are doing.
+- A kept file says which call last wrote it before the command that named it.
 - The hook keeps the files a command names outside the directory it runs in -- a script
   in `/tmp`, the file its output is sent to -- as they are when the command begins and
   when it ends, by what is in them (`VIGIL_FILES_MAX`, `VIGIL_FILES_MOST`,

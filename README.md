@@ -81,7 +81,7 @@ prompts, including any secrets the agent read.
 
 | Where | What | Kept |
 |---|---|---|
-| `records/<session>/` | One JSON file per hook event, as Claude Code wrote it (or pi's extension). | The newest 2,000 per session. Cleared when a new conversation starts under the same session name, and after 14 days without a report. |
+| `records/<session>/` | One JSON file per hook event, as Claude Code wrote it (or pi's extension). | The newest 2,000 per session. Cleared when a new conversation starts under the same session name, and after 14 days without a report. Put back from the archive when a conversation is resumed; `vigil restore SESSION [ID]` does it by hand. |
 | `prompts.jsonl` | Every prompt given to an agent. | The newest 5,000. |
 | `archive/` | Every event again, verbatim, per conversation. | Indefinitely. `VIGIL_ARCHIVE=0` turns it off. |
 | `files/` | The files commands named outside the directory they ran in, as they were: see [The files a command named, as they were](#the-files-a-command-named-as-they-were). | 180 days after a command last named them. `VIGIL_FILES_MAX=0` keeps none. |

@@ -165,6 +165,53 @@ blob 3 -" ]
   ! grep -l vigil_files "$(ls -t "$VIGIL_RECORDS_DIR/proj.1"/*.json | head -1)"
 }
 
+@test "a conversation resumed has its reports put back from the archive" {
+  export VIGIL_SESSION=proj.1
+  said() { printf '{"hook_event_name":"%s","session_id":"%s"%s}' "$1" "$2" "${3:-}"; }
+  # A conversation, then another started under the same name: the first's
+  # reports are gone, as they should be.
+  said SessionStart conv-a ',"source":"startup"' | vigil_hook
+  said UserPromptSubmit conv-a ',"prompt":"first"' | vigil_hook
+  said PostToolUse conv-a ',"tool_use_id":"t1","tool_name":"Bash"' | vigil_hook
+  for file in "$VIGIL_RECORDS_DIR/proj.1"/*.json; do
+    mv "$file" "$VIGIL_RECORDS_DIR/proj.1/1000000000-${file##*-}"
+  done
+  python3 - "$VIGIL_ARCHIVE_DIR" << 'PYEOF'
+import glob, json, sys
+for name in glob.glob(sys.argv[1] + "/*/*/conv-a.jsonl"):
+    lines = [json.loads(line) for line in open(name)]
+    for index, line in enumerate(lines):
+        line["t"] = 1000000000 + index // 2
+    open(name, "w").write("".join(json.dumps(line) + "\n" for line in lines))
+PYEOF
+  said SessionStart conv-b ',"source":"startup"' | vigil_hook
+  [ "$(grep -l conv-a "$VIGIL_RECORDS_DIR/proj.1"/*.json | wc -l | tr -d ' ')" = 0 ]
+  # Resumed from inside the new one: they come back, in order, once.
+  said SessionStart conv-a ',"source":"resume"' | vigil_hook
+  [ "$(grep -l conv-a "$VIGIL_RECORDS_DIR/proj.1"/*.json | wc -l | tr -d ' ')" = 4 ]
+  first=$(ls "$VIGIL_RECORDS_DIR/proj.1" | head -n 1)
+  [ "$first" = 1000000000.000000-0-0.json ]
+  grep -q '"source": *"startup"' "$VIGIL_RECORDS_DIR/proj.1/$first"
+  grep -q '"prompt": *"first"' "$VIGIL_RECORDS_DIR/proj.1/1000000000.000001-0-0.json"
+  grep -q '"tool_use_id": *"t1"' "$VIGIL_RECORDS_DIR/proj.1/1000000001.000002-0-0.json"
+  [ "$(stat -f '%Lp' "$VIGIL_RECORDS_DIR/proj.1/$first" 2>/dev/null \
+       || stat -c '%a' "$VIGIL_RECORDS_DIR/proj.1/$first")" = 600 ]
+  # Resumed again, or asked for by hand: nothing is there twice.
+  said SessionStart conv-a ',"source":"resume"' | vigil_hook
+  run vigil_restore proj.1 conv-a
+  [ "$output" = "vigil: 0 reports of conv-a put back under proj.1" ]
+  [ "$(grep -l '"prompt": *"first"' "$VIGIL_RECORDS_DIR/proj.1"/*.json | wc -l | tr -d ' ')" = 1 ]
+  # By hand, for the conversation that reported there last; and one the
+  # archive has nothing of is none.
+  rm -f "$VIGIL_RECORDS_DIR/proj.1"/1000000*.json
+  run vigil_restore proj.1
+  [ "$output" = "vigil: 3 reports of conv-a put back under proj.1" ]
+  run vigil_restore proj.1 never-was
+  [ "$output" = "vigil: 0 reports of never-was put back under proj.1" ]
+  run vigil_restore ../escape
+  [ "$status" -eq 1 ]
+}
+
 @test "what is kept is readable by its owner only" {
   export COOKED_HOST_SESSION="proj.1"
   printf '{"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": "secret"}\n' \

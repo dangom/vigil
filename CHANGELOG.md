@@ -49,6 +49,14 @@ The version is in three places, kept the same: here, `VIGIL_VERSION` in `bin/vig
 - `vigil-show.el`: how vigil shows a buffer over what is there. cooked's pop-up where it
   can be loaded, a window where it cannot.
 
+### Fixed
+
+- A conversation resumed has its reports again. They are kept by the session's name, one
+  conversation at a time, and starting an agent clears what the last one left: resuming
+  from inside a new agent is a start and then a resumption, which left the conversation
+  with nothing before that moment. They are put back from the archive, where the archive
+  is on; `vigil restore SESSION [ID]` does it by hand.
+
 ### Changed
 
 - From `M-x vigil`, opening a call or the context of a session that is not open in this

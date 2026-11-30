@@ -14,6 +14,24 @@ The version is in three places, kept the same: here, `VIGIL_VERSION` in `bin/vig
 
 ### Added
 
+- `M-x vigil-team`, `U` in a session's buffer and `t` in the list of every agent: a
+  session's agents at work together. Under each prompt that launched subagents, the
+  session's own agent and each subagent on a line: how it stands, for how long, how many
+  calls, when it worked and at what, on one line of time for all of them, what it was
+  asked, and what it is doing now or reported. The agent at point is beside the list:
+  the calls it has going, its last calls, what it wrote and what it reported.
+  `vigil-team.el`, `vigil-team-refresh`, `vigil-team-lane-width`, `vigil-team-calls`,
+  `vigil-team-asked-lines`, `vigil-team-detail`.
+- `M-x vigil-agents` shows the work across every session. Each session is drawn on one
+  line of time, the last hour up to now, and `z` makes that 15 minutes, 6 hours or a
+  day. Under a session are its subagents that worked in that time, a line each on the
+  same line of time. The agent at point is under the list, and `RET` on a subagent
+  opens that subagent alone. `vigil-agents-span`, `vigil-agents-spans`,
+  `vigil-agents-lane-width`, `vigil-agents-detail`.
+- `M-x vigil` shows one subagent alone. `i` on a subagent, or `RET` on one in
+  `M-x vigil-team`, opens the session's buffer of that agent: what it was asked is its
+  prompt, its calls are its calls, what it reported is its reply, and every view is of
+  it, the context and what it cost from its own conversation. `^` goes back up.
 - `M-x vigil` has a view of what was done again, `e`: the commands run more than once
   with how many runs failed, the files read more than once with what the reads after
   the first came to, and the files written more than once with how many of the lines
@@ -56,9 +74,17 @@ The version is in three places, kept the same: here, `VIGIL_VERSION` in `bin/vig
   from inside a new agent is a start and then a resumption, which left the conversation
   with nothing before that moment. They are put back from the archive, where the archive
   is on; `vigil restore SESSION [ID]` does it by hand.
+- And they are shown. What the new agent reported under the name goes when the
+  conversation is resumed, as an earlier agent's does at a start: its start, later than
+  everything put back, had `M-x vigil` begin the conversation there. Reports put back are
+  read in the order they happened, with the ones read before them, not after.
 
 ### Changed
 
+- `M-x vigil-agents` is laid out to all of its window's width and no line wraps. How a
+  session stands is its mark alone, which the header names; the prompt it is on and how
+  many subagents it has are no longer columns; its repository is one only where its name
+  does not say it; and how long ago is said as `5d ago`.
 - The lines an agent wrote are no longer marked in the fringe of your files unless
   `vigil-mark-edits` is set. `M-x vigil-blame` says who wrote a line either way.
 - From `M-x vigil`, opening a call or the context of a session that is not open in this

@@ -81,7 +81,7 @@ prompts, including any secrets the agent read.
 
 | Where | What | Kept |
 |---|---|---|
-| `records/<session>/` | One JSON file per hook event, as Claude Code wrote it (or pi's extension). | The newest 2,000 per session. Cleared when a new conversation starts under the same session name, and after 14 days without a report. Put back from the archive when a conversation is resumed; `vigil restore SESSION [ID]` does it by hand. |
+| `records/<session>/` | One JSON file per hook event, as Claude Code wrote it (or pi's extension). | The newest 2,000 per session. Cleared when a new conversation starts under the same session name, and after 14 days without a report. Put back from the archive when a conversation is resumed, in place of what another conversation left there; `vigil restore SESSION [ID]` puts them back by hand, and removes nothing. |
 | `prompts.jsonl` | Every prompt given to an agent. | The newest 5,000. |
 | `archive/` | Every event again, verbatim, per conversation. | Indefinitely. `VIGIL_ARCHIVE=0` turns it off. |
 | `files/` | The files commands named outside the directory they ran in, as they were: see [The files a command named, as they were](#the-files-a-command-named-as-they-were). | 180 days after a command last named them. `VIGIL_FILES_MAX=0` keeps none. |
@@ -247,7 +247,7 @@ tab line above it, each with its key, the one showing marked:
 | `c` | Commands | Every command the session ran: under which prompt, when, how long it took, what it did (ran, or wrote: changed files), and whether it failed. Those that only looked are counted and left out; `L` lists them. `D` lists the longest first. |
 | `m` | Programs | What the commands ran: each program, in how many commands and for how long, the most used first: see [What the commands used](#what-the-commands-used). |
 | `e` | Rework | What the session did more than once: commands run again, files read again, files written again: see [What was done again](#what-was-done-again). |
-| `u` | Subagents | Each subagent on one line, the last first: under which prompt it was launched, when, how long it was at work, what kind it is, how many calls it made, how many files it wrote, and what it was asked. The one at point is shown in full: see [A subagent's thread](#a-subagents-thread). |
+| `u` | Subagents | Each subagent on one line, the last first: under which prompt it was launched, when, how long it was at work, what kind it is, how many calls it made, how many files it wrote, and what it was asked. The one at point is shown in full: see [A subagent's thread](#a-subagents-thread). `i` goes into it: see [A subagent alone](#a-subagent-alone). |
 | `l` | Changes | The files changing now, and what is changing in each: see below. |
 | `b` | Build | The prompts and the repository's commits by when they happened, the last first. A prompt says how many files changed after it; a commit says its branches and tags, and which versions it added to `CHANGELOG.md` (`vigil-status-changelog`). |
 | `x` | Context | What the agent's context is made of now, what each prompt added to it, and the biggest things in it: see [What the context is made of](#what-the-context-is-made-of). |
@@ -262,6 +262,8 @@ What is at point:
 | `o` | Visits the file at point, or goes to the line of the conversation where the call at point shows. |
 | `w` | Copies the prompt, the reply or the command at point, whole and as it was written. |
 | `d` | Shows what changed after the prompt at point, or the commit at point. |
+| `i` | Goes into the subagent at point: this buffer, of that one agent. On its line in Subagents, on the call that launched it, or on a call it made. |
+| `^` | From a subagent, goes back up to its session, at its line in Subagents. |
 | `n`, `p` | The next and the previous line; `M-n` and `M-p`, the next and previous prompt or file. |
 | `TAB`, `S-TAB` | Fold and unfold what is under a line, one or all, where it is under the line (`v`). |
 
@@ -282,6 +284,7 @@ without it:
 
 | Key | Goes to |
 |---|---|
+| `U` | [Its agents at work together](#a-sessions-agents-together-m-x-vigil-team) |
 | `r` | [What the session built](#what-a-session-built-m-x-vigil-review) |
 | `X` | [Its context, entry by entry](#m-x-vigil-context) |
 | `t` | [A turn, call by call](#a-turn-call-by-call) |
@@ -565,6 +568,33 @@ What to know:
 - The agent's own summary of a conversation grown long is reported as a subagent's end
   is. It is not listed.
 
+#### A subagent alone
+
+`i` on a subagent goes into it: `M-x vigil`, of that one agent and nothing else. It is
+shown as a session of one turn is. What it was asked is its prompt, the calls it made
+are its calls, and what it reported is its reply; so every view is of it:
+
+- Status says what kind it is, which prompt of its session it was launched under, how
+  it stands (at work, done, failed, left off), how long it took, and its calls;
+- Prompts and Answers are what it was asked and what it reported, whole;
+- Commands, Programs and Rework are of its commands alone;
+- Subagents lists the ones it launched itself, if it launched any;
+- Changes and Build count from the last snapshot kept before it began to the last kept
+  before it was done, or to now while it is at work;
+- Context is read from its own conversation, which Claude Code keeps in a file beside
+  its session's: how big its context is, of what, and what its requests cost.
+
+The header line names the session, then the subagent and what it was asked. `^` goes
+back up to the session, at the subagent's line. The buffer is read again as the
+subagent reports, as a session's is.
+
+What to know:
+
+- The files that differ while a subagent works are counted, not the files it wrote:
+  another agent at work in the repository then wrote into the same snapshots.
+- A subagent has no conversation to fork or to ask aside of: `K` and `Q` say so.
+- `X`, `t`, `f` and `y` act on the agent's buffer, which is its session's.
+
 #### A command, to be read
 
 Agents write shell the way nobody reads it. Where a command is shown whole, beside the
@@ -841,39 +871,71 @@ What to know:
 ### Every agent: `M-x vigil-agents`
 
 `M-x vigil-agents`, or `O` in a session's buffer, lists every session that has reported
-in the last day, one a line, those at work first:
+in the last day, one a line, those at work first, and under each its subagents that
+worked lately. All of them are drawn on one line of time, the last hour up to now:
 
 ```
- Agents   1 at work   2 done   21:52:34
-             Session   In       #        For  Subs  Changed     Prompt                Now, or answered
-  ▶ at work  api.1     api     12      5m05s     1  4 +126 −12  Add paging to /items  Run the tests
-  ● done     docs.1    docs     7    14m ago                    Shorten the intro     It is two paragraphs now.
-  ◌ quiet    tools.2   tools    3    42m ago                    Bump the linter
+ Agents   ▶ 1 at work   ◌ 1 quiet   ● 1 done   21:52:34
+     Session                 For  Last 1h                 Changed     Prompt                Now, or answered
+  ▶  api.1                 5m05s                  ░░█▓▞▞  4 +126 −12  Add paging to /items  Run the tests
+  ▶    ↳ general-purpose   2m10s                     ░░█              Check the callers     Bash Search for callers
+  ◌  tools.2             42m ago        ░─                            Bump the linter
+  ●  docs.1              14m ago          ░▓▓─▓                       Shorten the intro     It is two paragraphs now.
 ```
 
-| Shown | Meaning |
+This example is drawn by hand. The mark before a session says how it stands, and the
+header says what each mark is:
+
+| Mark | Meaning |
 |---|---|
-| `▶ at work` | It was prompted, or went on after a subagent handed back, and has not replied. "For" is how long. |
-| `◌ quiet` | At work, with no call going and nothing heard for 10 minutes (`vigil-agents-quiet`): it is waiting to be allowed something, or is gone. |
-| `● done` | It replied, and it is your turn. "For" is how long ago. |
-| `○ new` | It began and was given no prompt. |
+| `▶` | At work: it was prompted, or went on after a subagent handed back, and has not replied. "For" is how long. |
+| `◌` | Quiet: at work, with no call going and nothing heard for 10 minutes (`vigil-agents-quiet`). It is waiting to be allowed something, or is gone. |
+| `●` | Done: it replied, and it is your turn. "For" is how long ago. |
+| `○` | New: it began and was given no prompt. |
 
-A [fork](#another-conversation-from-a-point-of-this-one) says under its name what it is
+A subagent's mark is `▶` at work, `●` done, `✗` failed or `◌` left off, as in
+[`M-x vigil-team`](#a-sessions-agents-together-m-x-vigil-team).
+
+A session's line of time shows when its own agent worked and at what, a turn after
+another, in the characters [a turn's timeline](#one-place-to-begin-m-x-vigil) is drawn
+in; it is blank where the agent waited for you. A subagent's shows its own calls.
+Reading down a column says who worked while whom, across sessions. `z` draws the last 15
+minutes, hour, 6 hours or day (`vigil-agents-spans`), and a subagent is listed while it
+is at work or was heard of in the time drawn.
+
+"Changed" is the files and lines that differ since the session's last prompt, as of the
+last snapshot kept. The last column is the call going now, or the last one made; and for
+one that is done, the first line of what it answered.
+
+The list is laid out to its window, all of its width, and no line wraps:
+
+- A session's name is cut to a fifth of the width.
+- The room the other columns leave is shared between the prompt and what is going now.
+- The line of time is a fifth of the width, and at least `vigil-agents-lane-width`.
+- A column "In" names the repository only where some session's name does not contain it.
+- A window under 110 columns leaves out what changed and draws a shorter line of time.
+
+Under the list is the agent at point, a session's own in its last prompt or a subagent:
+what it was asked, the calls it has going, its last calls, what it wrote and what it
+said. It follows point and is read again as the agent reports. The list's window is as
+high as the list, between a third and two thirds of the frame, and the agent has the
+rest. `v` shows it or not, `TAB` goes to it, and `vigil-agents-detail` set to `right`
+puts it to the right of the list.
+
+A [fork](#another-conversation-from-a-point-of-this-one) says after its name what it is
 a fork of, and at which prompt. Where two sessions are one conversation (the run that
 made a fork, and the agent then opened on it under another name), the one last heard of
 is listed.
 
-"#" is the prompt it is on, "Subs" how many subagents it has at work, and "Changed" the
-files and lines that differ since that prompt, as of the last snapshot kept. The last
-column is the call going now, or the last one made; and for one that is done, the first
-line of what it answered. A narrow window leaves out the repository, the subagents and
-what changed.
-
 | Key | Does |
 |---|---|
-| `RET` | Open the session: [`M-x vigil`](#one-place-to-begin-m-x-vigil). |
+| `RET`, `i` | Go into the agent at point: the session ([`M-x vigil`](#one-place-to-begin-m-x-vigil)), or on a subagent's line [that subagent alone](#a-subagent-alone), from which `^` goes up to its session. |
+| `TAB` | Go to the window under the list, where the agent at point is shown. |
+| `v` | Show the agent at point under the list, or do not. |
+| `z` | Draw more time, or less: the last 15 minutes, hour, 6 hours or day. |
 | `l` | Open it at what it is changing now, followed as it is made. |
 | `u` | Open it at its subagents. |
+| `t` | Show its agents at work together: [`M-x vigil-team`](#a-sessions-agents-together-m-x-vigil-team). |
 | `o` | Go to its agent's buffer, where it is open in this Emacs. |
 | `a` | List the sessions not heard of for a day as well, or the recent alone. |
 | `g` | Read every session again. |
@@ -890,6 +952,83 @@ What to know:
   work, and after 10 minutes quiet. So is one whose terminal was closed in the middle of
   a turn.
 - Reports are kept for 14 days: a session not heard of for longer is not there to list.
+
+### A session's agents together: `M-x vigil-team`
+
+`M-x vigil-team`, `U` in a session's buffer or `t` in the list of every agent, shows a
+session whose agent has subagents out: the several that work at once, a line each.
+`M-x vigil` shows one agent; this is where to begin when there is more than one.
+
+```
+ Team   api.1   3 at work   3 subagents, 1 done   21:52:34
+Prompt 12  21:40, 12m31s  Review the paging change three ways, and fix what they find
+             Agent                 For  Calls  When, and at what                 Asked                  Now, or reported
+  ▶ at work  the agent          12m31s      9  ─▚▚▚▚▚▚▚▚▚▚▚▚▚▚▚▚▚▚▚▚▚▚▚▓▓─█▚▚▚▚  Bash Run the tests
+  ● done     ↳ Explore           3m02s     41   ░░░░░░█░░                        Where paging is used   Three callers, one of them untested.
+  ▶ at work  ↳ general-purpose  11m58s     87   ─█▓██▒█──▓─█▓─▓▓█─▓██▞▞─▓▞▞▞█▞▞  Check the edge cases   Bash Run the paging tests
+  ▶ at work  ↳ general-purpose   2m10s     12                             ─░░▓█  Fix the off-by-one     Edit items.py
+```
+
+Under each prompt that launched subagents, and under the last prompt whether it did or
+not, the last first: the session's own agent, then each subagent launched there, in the
+order they were launched.
+
+| Shown | Meaning |
+|---|---|
+| `▶ at work` | It has not reported, and its agent has not gone on without it. For the session's own agent: it has not replied, or has made a call since. |
+| `● done` | It reported. |
+| `✗ failed` | The call that launched it failed. |
+| `◌ left off` | It was waited for, never said it was done, and its agent has gone on. |
+
+"For" is how long it has been at work, or was. "When, and at what" is every agent under
+the prompt on one line of time, from the prompt to the last thing heard of any of them,
+and to now while one is at work: blank before an agent began and after it was done, and
+between, what it was doing when, in the characters of [a turn's
+timeline](#a-turn-as-a-timeline). So who worked while whom, and who is still at it, is
+read down the column. The last column is the call an agent has going, or the last it
+made; and for one that is done, the first line of what it reported that is not a
+heading. A window under 110 columns leaves out what it was asked.
+
+Beside the list is the agent at point, and where it is:
+
+- its own timeline, from when it began;
+- what it was asked, its first 8 lines (`vigil-team-asked-lines`);
+- the calls it has going now;
+- its last 14 calls, the last first (`vigil-team-calls`): when, counted from its
+  beginning, how long, of what kind, and how it went. `RET` on one opens it;
+- the files it wrote;
+- what it reported: first, once it is done, and last while it is at work.
+
+It follows point, and is read again as the agents report, leaving whoever reads it
+where they are.
+
+| Key | Does |
+|---|---|
+| `RET`, `i` | Go into the agent at point. A subagent: [`M-x vigil` of it alone](#a-subagent-alone), from which `^` comes back up. The session's own agent: the session, at that prompt. |
+| `TAB` | Go to what is beside the list. |
+| `v` | Show the agent at point beside the list, or not. |
+| `s` | Open the session: [`M-x vigil`](#one-place-to-begin-m-x-vigil). |
+| `u` | Open it at its subagents, on the one at point. |
+| `l` | Open it at what it is changing now. |
+| `o` | Go to its agent's buffer, where it is open in this Emacs. |
+| `w` | Copy what the agent at point reported. |
+| `M-n`, `M-p` | The next and the previous prompt. |
+| `O` | [Every agent](#every-agent-m-x-vigil-agents). |
+| `g` | Read the session again. |
+| `q` | Leave, closing the window beside. |
+
+The buffer reads itself again every 2 seconds while it is on screen
+(`vigil-team-refresh`): the reports only when there are new ones.
+
+What to know:
+
+- It is read from the session's reports, as `M-x vigil` is. No agent need be open in
+  Emacs, and nothing is asked of one.
+- A subagent that is waited for is tied to the call that launched it only once it is
+  done: until then what it was asked is that of the oldest unanswered launch of its
+  kind.
+- The session's own agent is drawn as at a subagent for as long as one it launched was
+  at work, where it did nothing else: as in a turn's timeline.
 
 ### Calls in the conversation
 
@@ -1553,7 +1692,7 @@ from the same. `M-x vigil` is four files:
 nothing of how that is shown; `vigil-status-views.el` draws the views;
 `vigil-status-detail.el` is the window beside; and `vigil-status.el` is the buffer
 itself, its commands, its keys and the menu. `vigil-agents.el` lists every session,
-from the same, and `vigil-fork.el` makes another conversation from a point of one. They read through `vigil-survey.el` and
+from the same, `vigil-team.el` shows one session's agents at work together, and `vigil-fork.el` makes another conversation from a point of one. They read through `vigil-survey.el` and
 need `vigil.el` only for what acts on an agent's buffer. `vigil-ui.el` is how its buffers and the
 review's are laid out: sheets, tables, blocks of text, folds and tabs. `vigil-purpose.el` says
 what a command was for and what it goes by, from the command as text. Under all of them, `vigil-base.el` is what every
@@ -1666,6 +1805,15 @@ and `M-x vigil-review`:
 | `vigil-agents-recent` | 24 | Hours after it was last heard of that a session is listed by `M-x vigil-agents`. |
 | `vigil-agents-quiet` | 600 | Seconds of nothing heard, with no call going, after which an agent at work is said to be quiet. |
 | `vigil-agents-refresh` | 3 | Seconds between two readings of the list of agents, while it is on screen. |
+| `vigil-agents-span` | 60 | Minutes, up to now, that the line of time in the list of agents covers. |
+| `vigil-agents-spans` | 15, 60, 360, 1440 | The spans `z` goes through there. |
+| `vigil-agents-lane-width` | 28 | Characters the line of time is wide there, at least: a fifth of the window where that is more, and two thirds of this in a window under 110 columns. |
+| `vigil-agents-detail` | on | Whether the agent at point is shown under the list of agents; `right` shows it to the right. |
+| `vigil-team-detail` | `t` | Whether `M-x vigil-team` shows the agent at point beside the list. |
+| `vigil-team-refresh` | 2 | Seconds between two readings of a session's agents, while they are on screen. |
+| `vigil-team-lane-width` | 32 | Characters the line of time each agent is drawn on is; two thirds of it in a narrow window. |
+| `vigil-team-calls` | 14 | How many of an agent's last calls are listed beside the list. |
+| `vigil-team-asked-lines` | 8 | How many lines of what an agent was asked are shown beside the list. |
 | `vigil-fork-harnesses` | Claude Code, pi | The programs whose conversations are forked, and the ways each has. |
 | `vigil-fork-launch-function` | `vigil-fork-launch` | What opens an agent on a fork; what starts agents adds its way to it. |
 | `vigil-fork-worktrees` | `.worktrees` | The directory of a repository a fork's worktree is made in. |

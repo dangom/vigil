@@ -99,6 +99,9 @@
 (autoload 'vigil-agents "vigil-agents"
   "List every agent that has reported, and what each is doing now."
   t)
+(autoload 'vigil-team "vigil-team"
+  "Show a session's agents at work together: its own, and its subagents."
+  t)
 (autoload 'vigil-review "vigil-review"
   "Show what a session built, against what was there when it began."
   t)
@@ -406,8 +409,14 @@ NAME tells an unreadable report (REPORT nil) apart from others."
       (setq vigil--timer nil)
       (when-let* ((directory (vigil--agent-directory))
                   ((file-directory-p directory)))
-        (let* ((new (cl-remove-if (lambda (file) (gethash file vigil--seen))
-                                  (directory-files directory t "\\.json\\'" t)))
+        (let* ((all (directory-files directory t "\\.json\\'" t))
+               (new (cl-remove-if (lambda (file) (gethash file vigil--seen)) all))
+               ;; Reports put back, of a conversation resumed: older than
+               ;; what was read already.  All of them are read again, in the
+               ;; order they happened.
+               (new (if (cl-some #'vigil-base-report-restored-p new)
+                        (progn (vigil--reset) all)
+                      new))
                (new (sort new (lambda (a b) (< (vigil-base-report-time a)
                                                (vigil-base-report-time b))))))
           (when new

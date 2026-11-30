@@ -30,7 +30,7 @@
 ;;;; What is at point
 
 (defconst vigil-status--shared
-  '(vigil-status--session vigil-status--root vigil-status--turns vigil-status--built
+  '(vigil-status--session vigil-status--of vigil-status--root vigil-status--turns vigil-status--built
     vigil-status--commits vigil-status--live vigil-status--branch vigil-status--known
     vigil-status--view vigil-status--wrote vigil-status--subagents
     vigil-status--context)
@@ -392,7 +392,8 @@ each thing, the biggest first."
 
 (defun vigil-status--detail-name ()
   "What the buffer beside this session's is called."
-  (format "*vigil detail: %s*" vigil-status--session))
+  (format "*vigil detail: %s%s*" vigil-status--session
+          (if vigil-status--of (concat " ↳ " vigil-status--of) "")))
 
 (defun vigil-status--detail-buffer ()
   "The buffer that shows what is at point in this session's buffer."

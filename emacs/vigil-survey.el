@@ -421,9 +421,18 @@ Nil if SESSION names no place for reports.  Never signals."
           (dolist (entry (and (file-directory-p directory)
                               (directory-files-and-attributes directory t "\\.json\\'" t)))
             (let ((file (car entry)))
-              (puthash file t present)
+              (puthash file (vigil-base-report-time file (cdr entry)) present)
               (unless (gethash file seen)
-                (push (cons (vigil-base-report-time file (cdr entry)) file) new))))
+                (push (cons (gethash file present) file) new))))
+          ;; Reports put back, of a conversation resumed: older than what
+          ;; was read already.  All of them are read again, in the order
+          ;; they happened.
+          (when (cl-some (lambda (item) (vigil-base-report-restored-p (cdr item))) new)
+            (setq state (puthash session (vigil-survey--state-make)
+                                 vigil-survey--sessions)
+                  seen (vigil-survey--state-seen state)
+                  new nil)
+            (maphash (lambda (file time) (push (cons time file) new)) present))
           ;; Files that are gone were pruned or cleared: no need to know them.
           (maphash (lambda (file _) (unless (gethash file present) (remhash file seen)))
                    seen)

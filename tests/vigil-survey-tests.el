@@ -258,6 +258,41 @@ is, it takes no second task with it."
     (should-not (vigil-survey-subagents "s"))
     (should (= 1 (length (car (vigil-survey-turns "s")))))))
 
+;; What `vigil hook' does when a conversation is resumed from inside a new
+;; agent: the new agent's reports go, and the conversation's come back from
+;; the archive, named for when they happened and for no process.
+(defun vigil-survey-tests--steps (session)
+  "Every step of SESSION, oldest first."
+  (apply #'append (vigil-survey-turns session)))
+
+(ert-deftest vigil-survey-a-conversation-resumed-is-read-again-in-order ()
+  "Reports put back after later ones were read are before them, not after."
+  (vigil-survey-tests--with
+    (let ((start (vigil-survey-tests--write
+                  "s" '((hook_event_name . "SessionStart") (source . "startup"))))
+          (directory (expand-file-name "s" vigil-directory)))
+      (should (equal (mapcar #'vigil-survey-step-kind (vigil-survey-tests--steps "s"))
+                     '(session)))
+      (delete-file start)
+      (vigil-survey-tests--write "s" '((hook_event_name . "SessionStart") (source . "resume")))
+      (should (vigil-survey-tests--steps "s"))
+      (cl-loop for report in '(((hook_event_name . "SessionStart") (source . "startup"))
+                               ((hook_event_name . "UserPromptSubmit") (prompt . "first"))
+                               ((hook_event_name . "Stop") (last_assistant_message . "done")))
+               for n from 0
+               do (with-temp-file (expand-file-name
+                                   (format "%d.%06d-0-0.json" (+ 1600000000 n) n) directory)
+                    (insert (json-serialize report))))
+      (let ((steps (vigil-survey-tests--steps "s")))
+        (should (equal (mapcar #'vigil-survey-step-kind steps)
+                       '(session prompt reply session)))
+        (should (equal (mapcar #'vigil-survey-step-text steps)
+                       '("startup" "first" "done" "resume"))))
+      ;; And once: what comes after is read as it always was.
+      (vigil-survey-tests--write "s" '((hook_event_name . "UserPromptSubmit") (prompt . "second")))
+      (should (equal (mapcar #'vigil-survey-step-text (vigil-survey-tests--steps "s"))
+                     '("startup" "first" "done" "resume" "second"))))))
+
 (ert-deftest vigil-survey-reports-gone-are-forgotten-not-missed ()
   "Reports pruned from under it leave what was read of them."
   (vigil-survey-tests--with

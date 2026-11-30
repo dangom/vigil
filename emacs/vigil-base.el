@@ -126,6 +126,14 @@ other report is itself."
 
 ;;;; When a report happened
 
+;; What `vigil restore' puts back is named for no process: one with the id 0
+;; wrote none.
+(defun vigil-base-report-restored-p (file)
+  "Whether the report in FILE was put back from the archive.
+Such a report arrives after ones that happened later than it did: whatever
+has read those in the order they came must read them all again."
+  (string-suffix-p "-0-0.json" file))
+
 (defun vigil-base-report-time (file &optional attributes)
   "When the report in FILE happened, in seconds.
 The time in its name, to the microsecond, where the hook was given one --

@@ -145,6 +145,9 @@ And else the command itself, on one line, laid out and highlighted."
   "What the changes shown as changing now are counted from, in a few words."
   (let ((base (plist-get vigil-status--live :base)))
     (cond ((null base) "")
+          (vigil-status--of
+           (format "since it began, as of %s: by it, or by another at work then"
+                   (vigil-status--clock (plist-get base :time))))
           ((eq vigil-status--since 'session)
            (format "since the session began at %s"
                    (vigil-status--clock (plist-get base :time))))
@@ -194,7 +197,7 @@ place of the turn's own: a subagent's, for its timeline."
          (end (max (plist-get turn :end) (+ start 0.001)))
          (share (/ (- end start) (float cells)))
          (calls (or calls
-                    (seq-remove #'vigil-survey-step-agent (plist-get turn :calls))))
+                    (seq-filter #'vigil-status--own-p (plist-get turn :calls))))
          (parts nil))
     (dotimes (i cells)
       (let ((from (+ start (* i share)))
@@ -768,7 +771,7 @@ The name of each part INDENT spaces in, and the part two more."
                        (list (concat "+" (vigil-status--duration
                                           (max 0 (- (vigil-survey-step-time call) start))))
                              (vigil-status--duration (vigil-status--lasted call))
-                             (concat (if (vigil-survey-step-agent call) "↳" "")
+                             (concat (if (vigil-status--own-p call) "" "↳")
                                      (symbol-name (vigil-status--kind call)))
                              (vigil-status--state-said call)
                              (vigil-status--call-said call)))
@@ -821,20 +824,44 @@ Each line knows its file and which line of it it is."
                                  (memq (vigil-status--kind call) '(command wrote)))
                                calls))
          (running (seq-filter #'vigil-status--running-p calls))
-         (objective (vigil-survey-objective vigil-status--session))
-         (subagents vigil-status--subagents)
+         (objective (and (not vigil-status--of)
+                         (vigil-survey-objective vigil-status--session)))
+         (of (vigil-status--subagent vigil-status--of))
+         (subagents (vigil-status--listed-subagents))
          (changes (plist-get vigil-status--built :changes))
          (now (plist-get vigil-status--live :changes))
          (width (vigil-ui-width)))
     (if (null turns)
-        (insert "No prompt of this session has been reported.\n")
+        (insert (if vigil-status--of
+                    "Nothing is kept of this subagent: its reports are gone.\n"
+                  "No prompt of this session has been reported.\n"))
       (vigil-ui-sheet
-       `(("Began" . ,(format "%s, %s"
+       `(("Subagent" . ,(and of
+                             (concat
+                              (propertize (or (plist-get of :type) "?")
+                                          'face 'vigil-ui-kind-subagent)
+                              " of " vigil-status--session
+                              (if (plist-get of :turn)
+                                  (format ", launched under its prompt %d" (plist-get of :turn))
+                                "")
+                              (if (plist-get of :background) ", not waited for" "")
+                              "   " (propertize "^" 'face 'vigil-ui-key)
+                              (propertize " goes up to it" 'face 'vigil-ui-dim))))
+         ("Asked" . ,(and of (plist-get of :asked)))
+         ("Stands" . ,(and of
+                           (pcase (plist-get of :status)
+                             ('running (propertize "at work" 'face 'vigil-ui-busy))
+                             ('failed (propertize "failed" 'face 'vigil-ui-bad))
+                             ('interrupted (propertize "left off" 'face 'vigil-ui-bad))
+                             (_ (propertize "done" 'face 'vigil-ui-good)))))
+         ("Began" . ,(format "%s, %s"
                              (vigil-status--clock (plist-get (car turns) :start))
                              (vigil-status--ago (plist-get (car turns) :start))))
-         ("Prompts" . ,(format "%d, the last at %s" (length turns)
-                               (vigil-status--clock
-                                (plist-get (car (last turns)) :start))))
+         ("Took" . ,(and of (vigil-status--took-cell (car turns))))
+         ("Prompts" . ,(and (not of)
+                            (format "%d, the last at %s" (length turns)
+                                    (vigil-status--clock
+                                     (plist-get (car (last turns)) :start)))))
          ("Calls" . ,(replace-regexp-in-string "\\`\\([0-9]+\\) calls?: " "\\1: "
                                                (vigil-status--counts calls)))
          ("Commands" . ,(and commands
@@ -856,7 +883,10 @@ Each line knows its file and which line of it it is."
                                        (cl-count 'running subagents
                                                  :key (lambda (s) (plist-get s :status))))
                                "   " (propertize "u" 'face 'vigil-ui-key)
-                               (propertize " lists them" 'face 'vigil-ui-dim))))
+                               (propertize " lists them, " 'face 'vigil-ui-dim)
+                               (propertize "U" 'face 'vigil-ui-key)
+                               (propertize " shows them at work together"
+                                           'face 'vigil-ui-dim))))
          ("Context" . ,(when-let* ((ledger (plist-get vigil-status--context :ledger)))
                          (concat
                           (format "%s tokens" (vigil-tokens-said (vigil-tokens-now ledger)))
@@ -882,10 +912,12 @@ Each line knows its file and which line of it it is."
           (insert (propertize (format "  and %d more\n" (- (length now) 8))
                               'face 'vigil-ui-dim))))
       (let ((recent (reverse (last turns vigil-status-recent))))
-        (vigil-ui-heading "Recent prompts"
-                          (format "%d of %d, the last first" (length recent)
-                                  (length turns))
-                          "P")
+        (if of
+            (vigil-ui-heading "What it was asked, and did" nil "P")
+          (vigil-ui-heading "Recent prompts"
+                            (format "%d of %d, the last first" (length recent)
+                                    (length turns))
+                            "P"))
         (vigil-ui-insert-table (vigil-status--turn-columns width)
                                (mapcar (lambda (turn) (vigil-status--turn-cells turn width))
                                        recent)
@@ -1395,7 +1427,8 @@ The name of each part INDENT spaces in, and the part two more."
 
 (defun vigil-status--by-said (call)
   "Who made CALL, where it was not the agent itself: its subagent's kind."
-  (if-let* ((id (vigil-survey-step-agent call)))
+  (if-let* ((id (vigil-survey-step-agent call))
+            ((not (vigil-status--own-p call))))
       (propertize (concat "↳ " (or (plist-get (vigil-status--subagent id) :type)
                                    "subagent"))
                   'face 'vigil-ui-kind-subagent)
@@ -1404,7 +1437,7 @@ The name of each part INDENT spaces in, and the part two more."
 (defun vigil-status--insert-subagents ()
   "Insert the subagents view: each one, what it was asked and how it went.
 What each did is beside the list, with the detail; else under its line."
-  (let* ((subagents (reverse vigil-status--subagents)) ; the last first
+  (let* ((subagents (reverse (vigil-status--listed-subagents))) ; the last first
          (width (vigil-ui-width))
          (running (cl-count 'running subagents
                             :key (lambda (subagent) (plist-get subagent :status))))
@@ -1432,7 +1465,9 @@ What each did is beside the list, with the detail; else under its line."
                  width))
          (lines (cdr table)))
     (if (null subagents)
-        (insert "This session has launched no subagent.\n")
+        (insert (if vigil-status--of
+                    "This subagent has launched none of its own.\n"
+                  "This session has launched no subagent.\n"))
       (vigil-ui-sheet
        `(("Subagents" . ,(format "%d, %d running, the last first"
                                  (length subagents) running))
@@ -1458,8 +1493,12 @@ What each did is beside the list, with the detail; else under its line."
           (vigil-status--make-fold body (list 'subagents (plist-get subagent :id))
                                    (not (eq (plist-get subagent :status) 'running))))))
     (when subagents
-      (insert "\n" (propertize "# is the prompt it was launched under.\n"
-                               'face 'vigil-ui-dim)))))
+      (insert "\n" (propertize "# is the prompt it was launched under.  " 'face 'vigil-ui-dim)
+              (propertize "i" 'face 'vigil-ui-key)
+              (propertize " goes into the one at point: every view, of it alone.  "
+                          'face 'vigil-ui-dim)
+              (propertize "U" 'face 'vigil-ui-key)
+              (propertize " shows them at work together.\n" 'face 'vigil-ui-dim)))))
 
 ;;;; What the commands used, and how often
 
@@ -1828,6 +1867,12 @@ KEY shows it, NAME is what its tab says, and DRAW inserts it.")
   (setq header-line-format
         (vigil-ui-header
          (propertize vigil-status--session 'face 'vigil-ui-strong)
+         (when-let* ((of (vigil-status--subagent vigil-status--of)))
+           (concat (propertize (concat "↳ " (or (plist-get of :type) "subagent"))
+                               'face 'vigil-ui-kind-subagent)
+                   (if (plist-get of :asked)
+                       (concat "  " (vigil-ui-cut (plist-get of :asked) 40))
+                     "")))
          (propertize (if vigil-status--root
                          (abbreviate-file-name (directory-file-name vigil-status--root))
                        "in no repository")

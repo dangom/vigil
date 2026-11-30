@@ -104,6 +104,33 @@ listed as such rather than dropped."
       (should (equal (alist-get 'stdout (vigil-call-response call)) "total 16")))
     (should (equal (vigil--status (cadr vigil--order)) "unreadable"))))
 
+(ert-deftest vigil-reads-a-conversation-resumed-again-in-order ()
+  "Reports put back from the archive, after later ones were read, are read
+before them: all of them again, in the order they happened."
+  (vigil-tests--with-agent ""
+    (vigil-tests--write-raw dir '((hook_event_name . "UserPromptSubmit") (prompt . "after")))
+    (vigil-tests--write dir "PostToolUse" "t9" "Bash" '((command . "make")) '((stdout . "")))
+    (vigil-mode 1)
+    (vigil--scan (current-buffer))
+    (should (equal (mapcar #'vigil-call-id vigil--order) '("t9")))
+    (cl-loop for report in '(((hook_event_name . "UserPromptSubmit") (prompt . "before"))
+                             ((hook_event_name . "PostToolUse") (tool_name . "Bash")
+                              (tool_use_id . "t1") (tool_input . ((command . "ls")))
+                              (tool_response . ((stdout . "")))))
+             for n from 0
+             do (with-temp-file (expand-file-name
+                                 (format "%d.%06d-0-0.json" (+ 1600000000 n) n) dir)
+                  (insert (json-serialize report) "\n")))
+    (vigil--scan (current-buffer))
+    (should (equal (mapcar #'vigil-call-id vigil--order) '("t1" "t9")))
+    (should (equal (mapcar #'vigil--prompt-text vigil--prompts) '("before" "after")))
+    ;; Once: with nothing new put back, nothing is read again.
+    (let ((first (car vigil--order)))
+      (vigil-tests--write dir "PostToolUse" "t10" "Bash" '((command . "ls")) '((stdout . "")))
+      (vigil--scan (current-buffer))
+      (should (eq first (car vigil--order)))
+      (should (equal (mapcar #'vigil-call-id vigil--order) '("t1" "t9" "t10"))))))
+
 (ert-deftest vigil-marks-each-call-on-its-own-line ()
   "Each finished call is marked where its own words last show before the next
 call's: a command run twice is marked twice, and a file named in prose before

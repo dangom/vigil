@@ -17,7 +17,8 @@
 ;;   a  Answers    the replies alone, to read and to copy
 ;;   c  Commands   every command it ran, when, and for how long
 ;;   u  Subagents  each subagent, and what it was asked, did, wrote and
-;;                 reported
+;;                 reported; `i' goes into the one at point, which is this
+;;                 buffer of that one agent alone, and `^' comes back up
 ;;   l  Changes    the files changing now, and what is changing in each
 ;;   b  Build      its prompts and the repository's commits in the order
 ;;                 they happened, each commit with what it added to the
@@ -490,6 +491,95 @@ In the context, a sector and what is of it, or the file a line names."
   (vigil-status--detail-close)
   (quit-window))
 
+;;;; One agent of several
+
+(declare-function vigil-team--detail-close "vigil-team")
+(declare-function vigil-agents--detail-close "vigil-agents")
+
+(defun vigil-status--buffer-name (session &optional subagent)
+  "What the buffer of SESSION is called; of its SUBAGENT alone, with one."
+  (if subagent
+      (format "*vigil: %s ↳ %s*" session subagent)
+    (format "*vigil: %s*" session)))
+
+(defun vigil-status--leave-for (name)
+  "Put the buffer called NAME in this window, in place of this buffer.
+What is beside this buffer is closed: the one that comes has its own."
+  (cond ((derived-mode-p 'vigil-status-mode) (vigil-status--detail-close))
+        ((derived-mode-p 'vigil-team-mode) (vigil-team--detail-close))
+        ((derived-mode-p 'vigil-agents-mode) (vigil-agents--detail-close)))
+  (pop-to-buffer-same-window (get-buffer-create name)))
+
+(defun vigil-status--go (session &optional subagent)
+  "Show SESSION in this window, or its SUBAGENT alone: the buffer `vigil' gives."
+  (vigil-status--leave-for (vigil-status--buffer-name session subagent))
+  (vigil session subagent))
+
+(defun vigil-status--subagent-at-point ()
+  "The id of the subagent at point, or nil: the one on this line.
+The one listed here, the one the call here launched, or the one that made
+the call here; not the one this buffer is already of."
+  (let* ((id (get-text-property (point) 'vigil-status-call))
+         (call (and id (cl-some (lambda (turn)
+                                  (cl-find id (plist-get turn :calls)
+                                           :key #'vigil-survey-step-id :test #'equal))
+                                vigil-status--turns)))
+         (found (or (get-text-property (point) 'vigil-status-subagent)
+                    (and call (eq (vigil-survey-step-kind call) 'subagent)
+                         (or (vigil-survey-step-launched call)
+                             (plist-get (cl-find call vigil-status--subagents
+                                                 :key (lambda (subagent)
+                                                        (plist-get subagent :launch)))
+                                        :id)))
+                    (and call (vigil-survey-step-agent call)))))
+    (and found (not (equal found vigil-status--of)) found)))
+
+(defun vigil-status--goto-subagent (id)
+  "Go to the line the subagent ID is listed on in this buffer, if it is."
+  (let ((position (point-min)) found)
+    (while (and position (not found))
+      (if (equal (get-text-property position 'vigil-status-subagent) id)
+          (setq found position)
+        (setq position (next-single-property-change position 'vigil-status-subagent))))
+    (when found
+      (goto-char found)
+      (vigil-ui-windows-to-point)
+      (vigil-status--detail-sync))
+    found))
+
+(defun vigil-status-into ()
+  "Go into the subagent at point: every view of this buffer, of it alone.
+What it was asked is its prompt, the calls it made are its calls, and what
+it reported is its reply.  \\<vigil-status-mode-map>\\[vigil-status-up] there comes back."
+  (interactive)
+  (vigil-status--go vigil-status--session
+                    (or (vigil-status--subagent-at-point)
+                        (user-error "No subagent here: `u' lists them"))))
+
+(defun vigil-status-up ()
+  "Go up from a subagent to the session it is of, at its line there."
+  (interactive)
+  (let ((of (or vigil-status--of (user-error "This is the session itself"))))
+    (with-current-buffer (vigil-status--go vigil-status--session)
+      (vigil-status--show 'subagents)
+      (vigil-status--goto-subagent of))))
+
+(autoload 'vigil-team "vigil-team" "Show a session's agents at work together." t)
+
+(defun vigil-status-team ()
+  "Show this session's agents at work together: its own, and its subagents."
+  (interactive)
+  (let ((session (vigil-status--session-here)))
+    (when (derived-mode-p 'vigil-status-mode)
+      (vigil-status--leave-for (format "*vigil team: %s*" session)))
+    (vigil-team session)))
+
+(defun vigil-status--whole-or-error (what)
+  "An error saying a subagent cannot WHAT, where this buffer is of one."
+  (when vigil-status--of
+    (user-error "A subagent's conversation is not one to %s: `^' goes up to its session"
+                what)))
+
 ;;;; The rest of vigil, for this session
 
 (defun vigil-status--agent-or-error ()
@@ -635,7 +725,9 @@ The fork works in a git worktree of its own, on a branch of its own, with
 the files as vigil's snapshot has them at that point.  With a prefix
 argument, HERE, it works where this session does, on the files as they are
 now."
-  (interactive (list (vigil-status--read-where) current-prefix-arg))
+  (interactive (progn (vigil-status--whole-or-error "fork")
+                      (list (vigil-status--read-where) current-prefix-arg)))
+  (vigil-status--whole-or-error "fork")
   (unless vigil-status--root
     (user-error "This session works in no repository"))
   (pcase-let ((`(,point ,snapshot ,time) (vigil-status--fork-point where)))
@@ -654,10 +746,12 @@ is shown in a buffer of its own.  This session is left as it is, and knows
 nothing of the question."
   (interactive
    (progn
+     (vigil-status--whole-or-error "ask aside of")
      (unless (get-text-property (point) 'vigil-status-turn)
        (user-error "No reply here to ask anything of"))
      (list (read-string (format "Ask, after the reply to prompt %d: "
                                 (get-text-property (point) 'vigil-status-turn))))))
+  (vigil-status--whole-or-error "ask aside of")
   (when (string-empty-p (string-trim question))
     (user-error "Nothing was asked"))
   (pcase-let ((`(,point . ,_) (vigil-status--fork-point 'after)))
@@ -676,6 +770,8 @@ nothing of the question."
     ("m" "Programs they ran, and how often" vigil-status-show-programs)
     ("e" "Rework: what was done again" vigil-status-show-rework)
     ("u" "Subagents, and what each did" vigil-status-show-subagents)
+    ("i" "Into the subagent at point" vigil-status-into)
+    ("^" "Up from a subagent to its session" vigil-status-up)
     ("l" "Changes: what is changing now" vigil-status-show-changes)
     ("b" "Build: prompts and commits" vigil-status-show-build)
     ("x" "Context: of what, and how it grew" vigil-status-show-context)
@@ -683,6 +779,7 @@ nothing of the question."
     ("K" "Fork from the prompt at point" vigil-status-fork)
     ("Q" "Ask aside, after the reply at point" vigil-status-ask)]
    ["Elsewhere"
+    ("U" "Its agents at work together" vigil-status-team)
     ("r" "Review what it built" vigil-status-review)
     ("X" "Context, entry by entry" vigil-status-context)
     ("t" "A turn, call by call" vigil-status-turn)
@@ -734,6 +831,11 @@ nothing of the question."
 (define-key vigil-status-mode-map (kbd "g") #'vigil-status-refresh)
 (define-key vigil-status-mode-map (kbd "q") #'vigil-status-quit)
 
+;; One agent of several.
+(define-key vigil-status-mode-map (kbd "i") #'vigil-status-into)
+(define-key vigil-status-mode-map (kbd "^") #'vigil-status-up)
+(define-key vigil-status-mode-map (kbd "U") #'vigil-status-team)
+
 ;; The rest of vigil.
 (define-key vigil-status-mode-map (kbd "r") #'vigil-status-review)
 (define-key vigil-status-mode-map (kbd "X") #'vigil-status-context)
@@ -761,7 +863,10 @@ prompts among the repository's commits, \\[vigil-status-show-context] what its c
 
 \\[vigil-status-act] opens what is at point: a call, a commit, a prompt.  \\[vigil-ui-fold-toggle] folds and
 unfolds, \\[vigil-status-copy] copies the prompt or reply at point, \\[vigil-status-diff] shows what changed
-after a prompt, and \\[vigil-status-refresh] reads the session again."
+after a prompt, and \\[vigil-status-refresh] reads the session again.
+
+\\[vigil-status-team] shows its agents at work together.  \\[vigil-status-into] goes into the subagent at
+point: this buffer, of that one agent alone, from which \\[vigil-status-up] comes back."
   (vigil-ui-fit #'vigil-status--render)
   (setq vigil-status--detail vigil-status-detail)
   (add-hook 'post-command-hook #'vigil-status--detail-sync nil t)
@@ -792,16 +897,21 @@ Asked for with ASK, or where this buffer is of none."
         (completing-read "Session: " table nil t))))
 
 ;;;###autoload
-(defun vigil (session)
+(defun vigil (session &optional subagent)
   "Show SESSION, and every way of looking at it.
 In an agent's buffer, that agent's session; elsewhere, or with a prefix
-argument, one asked for.  \\<vigil-status-mode-map>\\[vigil-menu] there shows what there is."
+argument, one asked for.  \\<vigil-status-mode-map>\\[vigil-menu] there shows what there is.
+
+With SUBAGENT, the id of one of its subagents, show that one agent alone,
+the same way: what it was asked as its prompt, its calls, and what it
+reported as its reply."
   (interactive (list (vigil-status--read-session current-prefix-arg)))
-  (let ((buffer (get-buffer-create (format "*vigil: %s*" session))))
+  (let ((buffer (get-buffer-create (vigil-status--buffer-name session subagent))))
     (with-current-buffer buffer
       (unless (derived-mode-p 'vigil-status-mode)
         (vigil-status-mode))
-      (setq vigil-status--session session)
+      (setq vigil-status--session session
+            vigil-status--of subagent)
       (vigil-status--read)
       (vigil-status--start-watching))
     (pop-to-buffer buffer)

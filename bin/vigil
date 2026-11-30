@@ -302,6 +302,10 @@ _vigil_session_start() {
 # was last at work under another name, or weeks ago.  The archive has every
 # event of every conversation, by the conversation's id; so when the event in
 # $2 says one was resumed, what the archive has of it is put back in $1.
+# And what another conversation left there goes, as it does at a start: the
+# agent the conversation was resumed from inside of reported its own start,
+# after everything that is put back, and whatever reads the reports in order
+# would take the conversation to have begun there, with nothing before it.
 # Not waited for, where a hook is: an archive is big, and an agent starting
 # should not wait on it.
 _vigil_resumed() {
@@ -315,9 +319,9 @@ _vigil_resumed() {
   # Up to now, and not this event itself, which is archived already and is
   # about to be recorded.
   if [ -n "${VIGIL_TESTING:-}" ]; then
-    _vigil_restore "$dir" "$id" "$(date +%s)" > /dev/null
+    _vigil_restore "$dir" "$id" "$(date +%s)" 1 > /dev/null
   else
-    ( _vigil_restore "$dir" "$id" "$(date +%s)" ) < /dev/null > /dev/null 2>&1 &
+    ( _vigil_restore "$dir" "$id" "$(date +%s)" 1 ) < /dev/null > /dev/null 2>&1 &
   fi
   return 0
 }
@@ -327,17 +331,19 @@ _vigil_resumed() {
 # happened, in the order it was archived.  Only what is older than the oldest
 # report of that conversation already there, so that nothing is there twice;
 # only what was archived before the second $3, if one is given; and only the
-# newest VIGIL_RECORDS_MAX.  Says how many on standard output.
+# newest VIGIL_RECORDS_MAX.  Where $4 is 1, the reports there that name
+# another conversation are removed: the archive has them.  Says how many were
+# put back on standard output.
 _vigil_restore() {
-  local dir="$1" id="$2" before="${3:-0}" file
+  local dir="$1" id="$2" before="${3:-0}" only="${4:-0}" file
   [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
   file=$(find "$VIGIL_ARCHIVE_DIR" -mindepth 3 -maxdepth 3 -name "$id.jsonl" -print -quit 2>/dev/null)
   [ -n "$file" ] || { echo 0; return 0; }
   mkdir -p "$dir" 2>/dev/null || return 1
-  python3 - "$dir" "$file" "$id" "$VIGIL_RECORDS_MAX" "$before" << 'PYEOF'
+  python3 - "$dir" "$file" "$id" "$VIGIL_RECORDS_MAX" "$before" "$only" << 'PYEOF'
 import json, os, re, sys
 directory, archive, ident, most = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
-before = int(sys.argv[5])
+before, only = int(sys.argv[5]), sys.argv[6] == "1"
 # The oldest report of this conversation that is still there.
 oldest = float("inf")
 for name in os.listdir(directory):
@@ -349,8 +355,15 @@ for name in os.listdir(directory):
             head = report.read(4096)
     except OSError:
         continue
-    if re.search(r'"session_id"\s*:\s*"%s"' % re.escape(ident), head):
+    named = re.search(r'"session_id"\s*:\s*"([^"]*)"', head)
+    if named and named.group(1) == ident:
         oldest = min(oldest, float(stamp.group(0)))
+    elif named and only:
+        # Another conversation's.  One that names none is left alone.
+        try:
+            os.remove(os.path.join(directory, name))
+        except OSError:
+            pass
 cutoff = oldest if oldest == float("inf") else int(oldest)
 if before > 0:
     cutoff = min(cutoff, before)

@@ -186,9 +186,14 @@ for name in glob.glob(sys.argv[1] + "/*/*/conv-a.jsonl"):
 PYEOF
   said SessionStart conv-b ',"source":"startup"' | vigil_hook
   [ "$(grep -l conv-a "$VIGIL_RECORDS_DIR/proj.1"/*.json | wc -l | tr -d ' ')" = 0 ]
-  # Resumed from inside the new one: they come back, in order, once.
+  # Resumed from inside the new one: they come back, in order, once; and
+  # what the new one reported, its start after all of them, is gone.
+  printf '{"hook_event_name":"PostToolUse","tool_use_id":"x"}' | vigil_hook
   said SessionStart conv-a ',"source":"resume"' | vigil_hook
   [ "$(grep -l conv-a "$VIGIL_RECORDS_DIR/proj.1"/*.json | wc -l | tr -d ' ')" = 4 ]
+  [ "$(grep -l conv-b "$VIGIL_RECORDS_DIR/proj.1"/*.json | wc -l | tr -d ' ')" = 0 ]
+  # A report that names no conversation is no other's.
+  [ "$(grep -l '"tool_use_id": *"x"' "$VIGIL_RECORDS_DIR/proj.1"/*.json | wc -l | tr -d ' ')" = 1 ]
   first=$(ls "$VIGIL_RECORDS_DIR/proj.1" | head -n 1)
   [ "$first" = 1000000000.000000-0-0.json ]
   grep -q '"source": *"startup"' "$VIGIL_RECORDS_DIR/proj.1/$first"
@@ -196,14 +201,18 @@ PYEOF
   grep -q '"tool_use_id": *"t1"' "$VIGIL_RECORDS_DIR/proj.1/1000000001.000002-0-0.json"
   [ "$(stat -f '%Lp' "$VIGIL_RECORDS_DIR/proj.1/$first" 2>/dev/null \
        || stat -c '%a' "$VIGIL_RECORDS_DIR/proj.1/$first")" = 600 ]
-  # Resumed again, or asked for by hand: nothing is there twice.
+  # Resumed again, or asked for by hand: nothing is there twice.  By hand,
+  # what another conversation reported stays.
   said SessionStart conv-a ',"source":"resume"' | vigil_hook
+  said UserPromptSubmit conv-c ',"prompt":"another"' | vigil_hook
   run vigil_restore proj.1 conv-a
+  [ "$(grep -l conv-c "$VIGIL_RECORDS_DIR/proj.1"/*.json | wc -l | tr -d ' ')" = 1 ]
   [ "$output" = "vigil: 0 reports of conv-a put back under proj.1" ]
   [ "$(grep -l '"prompt": *"first"' "$VIGIL_RECORDS_DIR/proj.1"/*.json | wc -l | tr -d ' ')" = 1 ]
   # By hand, for the conversation that reported there last; and one the
   # archive has nothing of is none.
   rm -f "$VIGIL_RECORDS_DIR/proj.1"/1000000*.json
+  rm -f $(grep -l conv-c "$VIGIL_RECORDS_DIR/proj.1"/*.json)
   run vigil_restore proj.1
   [ "$output" = "vigil: 3 reports of conv-a put back under proj.1" ]
   run vigil_restore proj.1 never-was

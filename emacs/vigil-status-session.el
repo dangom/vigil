@@ -106,6 +106,10 @@ Nil to check none.  The command is given to it as text; nothing is run."
 ;; The session, and what was last read of it.
 
 (defvar-local vigil-status--session nil "The session this buffer is of, by its name.")
+(defvar-local vigil-status--of nil
+  "The id of the subagent this buffer is of alone; nil where it is of the session.
+A buffer of a subagent shows what that one agent was asked, did and
+reported, as a session's buffer shows the session: every view is of it.")
 (defvar-local vigil-status--root nil "The session's repository, or nil if it has none.")
 (defvar-local vigil-status--branch nil "The branch the session's repository is on.")
 (defvar-local vigil-status--turns nil "The session's turns, as last read.")
@@ -263,6 +267,93 @@ as the subagent did; any other, what lasted as long as it took."
              (- (+ (plist-get subagent :start) (vigil-status--subagent-took subagent))
                 (vigil-survey-step-time call)))
       (vigil-status--took call))))
+
+;;;; One subagent, as a session is
+
+(defun vigil-status--own-p (call)
+  "Whether CALL is this buffer's agent's own: not one a subagent of its made."
+  (equal (vigil-survey-step-agent call) vigil-status--of))
+
+(defun vigil-status--listed-subagents ()
+  "The subagents this buffer lists: the session's, or the ones its subagent launched."
+  (if vigil-status--of
+      (seq-filter (lambda (subagent)
+                    (when-let* ((launch (plist-get subagent :launch)))
+                      (equal (vigil-survey-step-agent launch) vigil-status--of)))
+                  vigil-status--subagents)
+    vigil-status--subagents))
+
+(defun vigil-status--subagent-turns (subagent)
+  "SUBAGENT as the turns of a session are: one turn, or none if SUBAGENT is nil.
+Its prompt is what it was asked, whole; its calls are the ones it made; and
+its reply is what it reported, once it has."
+  (when subagent
+    (let* ((launch (plist-get subagent :launch))
+           (start (plist-get subagent :start))
+           (calls (plist-get subagent :calls))
+           (report (plist-get subagent :report))
+           (end (or (plist-get subagent :end)
+                    (apply #'max start
+                           (mapcar (lambda (call)
+                                     (or (vigil-survey-step-end call)
+                                         (vigil-survey-step-time call)))
+                                   calls)))))
+      (list (list :index 1
+                  :prompt (vigil-survey-step--make
+                           :id (plist-get subagent :id) :time start :kind 'prompt
+                           :text (or (and launch (vigil-survey-step-prompt launch))
+                                     (plist-get subagent :asked)
+                                     "What it was asked is not known: the call that launched it was not reported."))
+                  :calls calls
+                  :reply (and report (not (eq (plist-get subagent :status) 'running))
+                              (vigil-survey-step--make
+                               :id (concat (plist-get subagent :id) "/reply")
+                               :time end :kind 'reply :text report))
+                  :start start
+                  :end (if (eq (plist-get subagent :status) 'running)
+                           (max end (float-time))
+                         end))))))
+
+(defun vigil-status--subagent-span (span subagent)
+  "Of SPAN, a session's snapshots, the part kept while SUBAGENT was at work.
+From the last kept before it began to the last kept before it was done, or
+the session's last while it is at work.  What differs between them was
+written while it worked: by it, or by another at work then."
+  (when-let* ((span span)
+              (order (plist-get span :order))
+              (start (plist-get subagent :start)))
+    (let* ((end (and (not (eq (plist-get subagent :status) 'running))
+                     (+ start (vigil-status--subagent-took subagent) 5)))
+           (before (seq-filter (lambda (snapshot)
+                                 (<= (or (plist-get snapshot :time) 0) (+ start 1)))
+                               order))
+           (from (or (car (last before)) (plist-get span :from)))
+           (to (or (and end
+                        (car (last (seq-filter
+                                    (lambda (snapshot)
+                                      (<= (or (plist-get snapshot :time) 0) end))
+                                    order))))
+                   (plist-get span :to)))
+           (to (if (memq to before) from to)))
+      (list :host (plist-get span :host) :session (plist-get span :session)
+            :from from :to to :end (plist-get span :end) :prompts nil
+            :order (seq-filter (lambda (snapshot)
+                                 (and (not (memq snapshot before))
+                                      (or (null end)
+                                          (<= (or (plist-get snapshot :time) 0) end))))
+                               order)))))
+
+(defun vigil-status--subagent-conversation (session turns id)
+  "The file the subagent ID of SESSION keeps its own conversation in, or nil.
+Beside its session's, which the prompt of the last of TURNS, the
+session's, names."
+  (when-let* ((turns turns)
+              (file (cdr (vigil-status--prompt-said session (car (last turns)))))
+              ((stringp file))
+              (own (expand-file-name (concat "subagents/agent-" id ".jsonl")
+                                     (file-name-sans-extension file)))
+              ((file-readable-p own)))
+    own))
 
 ;;;; What a command was for
 
@@ -569,8 +660,10 @@ in.  Read once."
                    (report (vigil-base-json-file (expand-file-name name directory))))
          (cons (alist-get 'prompt_id report) (alist-get 'transcript_path report)))))))
 
-(defun vigil-status--read-context (session turns)
+(defun vigil-status--read-context (session turns &optional own)
   "What SESSION's conversation says of its context, TURNS being its turns.
+With OWN, a file, what that one says: a subagent's conversation, all of it
+under the one turn of TURNS.
 A plist, or nil where its file is not named or cannot be read, as pi's is
 not.  :ledger, as vigil-tokens.el reads the file the last prompt names;
 :turns, for each turn that added to it, (INDEX CONTEXT . ITEMS): the
@@ -580,12 +673,14 @@ in it, as `vigil-tokens-requests' gives them.  What came in under a prompt
 that is none of TURNS' -- what
 a subagent handed back -- is the turn's before it."
   (when-let* ((turns turns)
-              (file (cdr (vigil-status--prompt-said session (car (last turns)))))
+              (file (or own
+                        (cdr (vigil-status--prompt-said session (car (last turns))))))
               (ledger (vigil-tokens-ledger file)))
-    (let ((ids (mapcar (lambda (turn)
-                         (cons (car (vigil-status--prompt-said session turn))
-                               (plist-get turn :index)))
-                       turns))
+    (let ((ids (and (not own)
+                    (mapcar (lambda (turn)
+                              (cons (car (vigil-status--prompt-said session turn))
+                                    (plist-get turn :index)))
+                            turns)))
           (index (plist-get (car turns) :index))
           found)
       (pcase-dolist (`(,prompt ,context . ,items) (vigil-tokens-by-prompt ledger))
@@ -611,13 +706,22 @@ a subagent handed back -- is the turn's before it."
   "Read the session again: its turns, what it built, and the commits since."
   (let* ((session vigil-status--session)
          (root (vigil-status--find-root session))
-         (turns (vigil-status-turns session))
-         (span (and root (vigil-status--span root session))))
+         (all (vigil-status-turns session))
+         (subagents (vigil-status-subagents session all))
+         ;; A buffer of one subagent: that one, as a session of one turn.
+         (of (and vigil-status--of
+                  (cl-find vigil-status--of subagents
+                           :key (lambda (subagent) (plist-get subagent :id))
+                           :test #'equal)))
+         (turns (if vigil-status--of (vigil-status--subagent-turns of) all))
+         (span (and root (vigil-status--span root session)))
+         (span (if vigil-status--of (and of (vigil-status--subagent-span span of)) span))
+         (own (and of (vigil-status--subagent-conversation session all vigil-status--of))))
     (unless vigil-status--known
       (setq vigil-status--known (make-hash-table :test #'equal)))
     (setq vigil-status--root root
           vigil-status--turns turns
-          vigil-status--subagents (vigil-status-subagents session turns)
+          vigil-status--subagents subagents
           vigil-status--branch (and root
                                     (when-let* ((branch (vigil-git root "rev-parse"
                                                                    "--abbrev-ref" "HEAD")))
@@ -633,7 +737,9 @@ a subagent handed back -- is the turn's before it."
             wrote)
           vigil-status--built (and span (vigil-status--read-built root span turns))
           vigil-status--live (and span (ignore-errors (vigil-status--read-live root span)))
-          vigil-status--context (ignore-errors (vigil-status--read-context session turns))
+          vigil-status--context (and (or own (not vigil-status--of))
+                                     (ignore-errors
+                                       (vigil-status--read-context session turns own)))
           vigil-status--commits (and root turns
                                      (vigil-status-commits
                                       root (plist-get (car turns) :start))))

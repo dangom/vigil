@@ -59,6 +59,8 @@ The version is in three places, kept the same: here, `VIGIL_VERSION` in `bin/vig
 
 ### Changed
 
+- The lines an agent wrote are no longer marked in the fringe of your files unless
+  `vigil-mark-edits` is set. `M-x vigil-blame` says who wrote a line either way.
 - From `M-x vigil`, opening a call or the context of a session that is not open in this
   Emacs shows it, where it said the session was not open.
 

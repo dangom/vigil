@@ -901,7 +901,7 @@ other command; a subagent; what came from outside; any other call. Several calls
 on one line have the colour of what most of them were. In the right fringe of
 a marked line is a gauge of how full the context was when the call was made
 (`vigil-mark-context`): a box filled from its bottom, in eight levels, full at
-`vigil-context-window` tokens (200k), and in another colour when it was nearly full. It
+`vigil-context-window` tokens (1M), and in another colour when it was nearly full. It
 takes no room of the line's; the mark's tooltip says the number. The faces are
 `vigil-mark-read`, `-edit`, `-command`, `-subagent`, `-outside`, `-other`,
 `vigil-mark-context-size` and `vigil-mark-context-full`. When the agent shows calls only as a summary ("Read 2 files"),
@@ -1108,7 +1108,8 @@ open that call, usually its diff, in the frame. `M-x vigil-blame` does the same 
 line at point, and with `C-u` goes to the call's line in the conversation instead. The
 marks are on the left, drawn over diff-hl's: of the lines diff-hl marks as uncommitted,
 those with vigil's bar were the agent's. Set `vigil-edits-fringe` to `right-fringe` to
-keep them apart, or `vigil-mark-edits` to nil to turn the marks off.
+keep them apart. The marks are off unless `vigil-mark-edits` is set: `M-x vigil-blame`
+works either way.
 
 Who wrote a line is worked out from the hooks' reports alone. Each edit's report has the
 file as it was before the edit and the patch the edit made, and lines are followed from

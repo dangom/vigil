@@ -183,7 +183,8 @@ its heading; on a prompt there is none."
   "In the conversation, on the line it is marked on; in the frame it is
 inspected in; and in the file it edited, on a line it wrote."
   (vigil-embark-tests--with-agent
-    (let ((t1 (gethash "t1" vigil--calls))
+    (let ((vigil-mark-edits t)          ; off, unless asked for
+          (t1 (gethash "t1" vigil--calls))
           (t2 (gethash "t2" vigil--calls)))
       ;; The conversation.
       (should (vigil-call-annotation t1))

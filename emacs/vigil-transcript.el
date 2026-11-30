@@ -100,7 +100,7 @@ call had read are of `vigil-context-window'."
   :type 'boolean
   :group 'vigil)
 
-(defcustom vigil-context-window 200000
+(defcustom vigil-context-window 1000000
   "How many tokens a context holds: what the gauge of a call's line is full at."
   :type 'natnum
   :group 'vigil)

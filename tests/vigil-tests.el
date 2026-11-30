@@ -140,7 +140,8 @@ how full the context was when it was made, as a gauge in the fringe."
                         '((filePath . "/tmp/proj/notes.txt")))
     (vigil-mode 1)
     (vigil--scan (current-buffer))
-    (pcase-let* ((`(,looked ,edited) vigil--order)
+    (pcase-let* ((vigil-context-window 200000)
+                 (`(,looked ,edited) vigil--order)
                  (mark (lambda (call) (vigil-call-annotation call)))
                  (after (lambda (call)
                           (overlay-get (cooked-annotation-overlay (funcall mark call))
@@ -168,6 +169,8 @@ how full the context was when it was made, as a gauge in the fringe."
       (should (= (vigil--mark-level 900000) 8))
       (should (= (vigil--mark-level 300) 1))
       (should (= (vigil--mark-level 0) 0))
+      ;; As it is unless set: a context holds a million.
+      (should (= (eval (car (get 'vigil-context-window 'standard-value)) t) 1000000))
       (let ((vigil-context-window 1000000))
         (should (= (vigil--mark-level 190000) 2)))
       ;; And none of it where it is not wanted.
@@ -1367,7 +1370,8 @@ Turn 1 rewrote its second line into two; you then changed its first; turn 2
 rewrote its last, reported with no patch.  `e1' and `e2' are the calls."
   (declare (indent 0))
   `(vigil-tests--with-agent ""
-     (let* ((home (make-temp-file "vigil-edits" t))
+     (let* ((vigil-mark-edits t)        ; off, unless asked for
+            (home (make-temp-file "vigil-edits" t))
             (file (expand-file-name "notes.txt" home))
             (prompt (lambda (text)
                       (vigil-tests--write-raw dir `((hook_event_name . "UserPromptSubmit")

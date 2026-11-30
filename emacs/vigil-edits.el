@@ -48,7 +48,7 @@
   "Which of an agent's calls wrote each line of a file."
   :group 'vigil)
 
-(defcustom vigil-mark-edits t
+(defcustom vigil-mark-edits nil
   "Whether to mark the lines an agent's calls wrote in the files' buffers."
   :type 'boolean)
 

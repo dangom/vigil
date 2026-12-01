@@ -259,5 +259,243 @@ beside each file who changed it."
                                  (overlays-in (point-min) (point-max)))))
         (kill-buffer buffer)))))
 
+(defun vigil-snapshot-tests--files-shown ()
+  "The files whose diff this buffer has, in the order it has them."
+  (let (found)
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward "^diff --git a/\\(.*\\) b/" nil t)
+        (push (match-string-no-properties 1) found)))
+    (nreverse found)))
+
+(ert-deftest vigil-snapshot-takes-a-message-sent-meanwhile-as-the-prompts-own ()
+  "A message sent while the agent works has a snapshot under the prompt's
+own id: the prompt is listed once, and its changes run on past it."
+  (skip-unless (executable-find "git"))
+  (vigil-codebase-tests--with-repository
+    (let ((vigil-snapshot-program vigil-snapshot-tests--program))
+      (vigil-snapshot-tests--hook root "UserPromptSubmit" "s1" "p1")
+      (vigil-codebase-tests--write root "a.py" "one\n")
+      (vigil-snapshot-tests--hook root "Stop" "s1" "p1")
+      (vigil-snapshot-tests--hook root "UserPromptSubmit" "s1" "p1")
+      (vigil-codebase-tests--write root "new.txt" "new\n")
+      (vigil-snapshot-tests--hook root "Stop" "s1" "p1")
+      (vigil-snapshot-tests--hook root "UserPromptSubmit" "s1" "p2")
+      (should (equal (mapcar (lambda (step) (plist-get step :prompt))
+                             (vigil-snapshot-steps root))
+                     '("p1" "p2")))
+      (let ((window (vigil-snapshot-window root "p1")))
+        (should (eq (plist-get window :end) 'stopped))
+        (should (equal (vigil-snapshot-changes
+                        root (plist-get (plist-get window :from) :commit)
+                        (plist-get (plist-get window :to) :commit))
+                       '(("M" . "a.py") ("A" . "new.txt")))))
+      ;; Asked for what is kept, nothing is taken to look.
+      (let ((kept (length (vigil-snapshot-list root))))
+        (should-not (plist-get (vigil-snapshot-window root "p2" nil t) :to))
+        (should (= (length (vigil-snapshot-list root)) kept))))))
+
+(ert-deftest vigil-snapshot-steps-from-prompt-to-prompt ()
+  "What changed after a prompt is one of its session's prompts: the next and
+the one before are a key away, and those that changed nothing are passed
+over."
+  (skip-unless (executable-find "git"))
+  (vigil-snapshot-tests--with-turns
+    ;; The session's own prompts, not the other's.
+    (should (equal (mapcar (lambda (step) (plist-get step :prompt))
+                           (vigil-snapshot-steps root))
+                   '("p1" "q1" "p2")))
+    (should (equal (mapcar (lambda (step) (plist-get step :prompt))
+                           (vigil-snapshot-steps root "proj.1"))
+                   '("p1" "p2")))
+    ;; A prompt after which nothing changed, and one after which b.el did.
+    (vigil-snapshot-tests--hook root "Stop" "s1" "p2")
+    (vigil-snapshot-tests--hook root "UserPromptSubmit" "s1" "p3")
+    (vigil-snapshot-tests--hook root "Stop" "s1" "p3")
+    (vigil-snapshot-tests--hook root "UserPromptSubmit" "s1" "p4")
+    (vigil-codebase-tests--write root "b.el" "(defun b () 4)\n")
+    (vigil-snapshot-tests--hook root "Stop" "s1" "p4")
+    (let ((buffer (vigil-snapshot-show root "p1")))
+      (unwind-protect
+          (with-current-buffer buffer
+            (should vigil-snapshot-step-mode)
+            (should (string-match-p "\\`1/4  Changed after “rename the variable"
+                                    (buffer-string)))
+            (should (eq (key-binding (kbd "]")) #'vigil-snapshot-next))
+            (should (eq (key-binding (kbd "[")) #'vigil-snapshot-previous))
+            (vigil-snapshot-next)
+            (should (eq (current-buffer) buffer))
+            (should (string-match-p "\\`2/4  Changed after “now b”" (buffer-string)))
+            (should (equal (vigil-snapshot-tests--files-shown) '("b.el")))
+            ;; p3 changed nothing.
+            (vigil-snapshot-next)
+            (should (string-match-p "\\`4/4  Changed after prompt p4" (buffer-string)))
+            (should (string-match-p "^\\+(defun b () 4)$" (buffer-string)))
+            (should-error (vigil-snapshot-next) :type 'user-error)
+            (should (string-match-p "\\`4/4 " (buffer-string)))
+            (vigil-snapshot-previous)
+            (should (string-match-p "\\`2/4 " (buffer-string)))
+            (vigil-snapshot-previous)
+            (should (string-match-p "\\`1/4 " (buffer-string)))
+            (should-error (vigil-snapshot-previous) :type 'user-error))
+        (kill-buffer buffer)))))
+
+(ert-deftest vigil-snapshot-narrows-and-orders-the-files ()
+  "A prompt's changes are narrowed to a kind of file, or to what the prompt
+is known to have written; put in another order; and stay so from prompt
+to prompt."
+  (skip-unless (executable-find "git"))
+  (vigil-snapshot-tests--with-turns
+    (vigil-snapshot-tests--hook root "Stop" "s1" "p2")
+    (vigil-snapshot-tests--hook root "UserPromptSubmit" "s1" "p3")
+    (vigil-codebase-tests--write root "aa.md" "one\n")
+    (make-directory (expand-file-name "tests" root))
+    (vigil-codebase-tests--write root "tests/t.py" "1\n2\n3\n4\n5\n6\n7\n")
+    (vigil-codebase-tests--write root "zz.py" "1\n2\n3\n")
+    (vigil-snapshot-tests--hook root "Stop" "s1" "p3")
+    (should (equal (mapcar #'vigil-snapshot-file-kind
+                           '("zz.py" "tests/t.py" "aa.md" "a_test.go" "docs/x.py"))
+                   '(code tests docs tests docs)))
+    (let ((buffer (vigil-snapshot-show root "p3")))
+      (unwind-protect
+          (with-current-buffer buffer
+            (should (equal (vigil-snapshot-tests--files-shown)
+                           '("aa.md" "tests/t.py" "zz.py")))
+            (vigil-snapshot-order-by 'kind)
+            (should (equal (vigil-snapshot-tests--files-shown)
+                           '("zz.py" "tests/t.py" "aa.md")))
+            (should (string-match-p
+                     "In order: code, then tests, then documentation$"
+                     (buffer-substring (point-min) (line-end-position))))
+            (vigil-snapshot-order-by 'lines)
+            (should (equal (vigil-snapshot-tests--files-shown)
+                           '("tests/t.py" "zz.py" "aa.md")))
+            (vigil-snapshot-narrow 'tests)
+            (should (equal (vigil-snapshot-tests--files-shown) '("tests/t.py")))
+            (should (string-match-p "Only tests: 1 of 3 files"
+                                    (buffer-substring (point-min) (line-end-position))))
+            ;; No earlier prompt changed a test: this one stays.
+            (should-error (vigil-snapshot-previous) :type 'user-error)
+            (should (equal (vigil-snapshot-tests--files-shown) '("tests/t.py")))
+            ;; Documentation, and it stays so on the way back: p2 changed
+            ;; none, p1 made new.txt.
+            (vigil-snapshot-narrow 'docs)
+            (should (equal (vigil-snapshot-tests--files-shown) '("aa.md")))
+            (vigil-snapshot-previous)
+            (should (string-match-p "\\`1/3 " (buffer-string)))
+            (should (equal (vigil-snapshot-tests--files-shown) '("new.txt")))
+            ;; What the prompt is known to have written, and the rest.
+            (vigil-snapshot-narrow 'own)
+            (should (equal (vigil-snapshot-tests--files-shown) '("a.py")))
+            (vigil-snapshot-narrow 'others)
+            (should (equal (vigil-snapshot-tests--files-shown) '("new.txt")))
+            ;; Nothing of a kind: said, and what is shown stays.
+            (should-error (vigil-snapshot-narrow 'tests) :type 'user-error)
+            (should (equal (vigil-snapshot-tests--files-shown) '("new.txt")))
+            (vigil-snapshot-narrow nil)
+            (should (equal (vigil-snapshot-tests--files-shown) '("a.py" "new.txt")))
+            (should-not (string-match-p "Only"
+                                        (buffer-substring (point-min)
+                                                          (line-end-position)))))
+        (kill-buffer buffer)))))
+
+(ert-deftest vigil-snapshot-lists-the-prompts-as-a-log ()
+  "The prompts of a repository are listed with what changed after each, the
+newest first; one opens to its changes, among those listed."
+  (skip-unless (executable-find "git"))
+  (vigil-snapshot-tests--with-turns
+    (vigil-snapshot-tests--hook root "Stop" "s1" "p2")
+    (let ((kept (length (vigil-snapshot-list root)))
+          (log (vigil-snapshot-log root))
+          (visited nil)
+          shown)
+      (unwind-protect
+          (with-current-buffer log
+            (should (derived-mode-p 'vigil-snapshot-log-mode))
+            ;; Listing them took no snapshot.
+            (should (= (length (vigil-snapshot-list root)) kept))
+            (should (equal (mapcar (lambda (entry)
+                                     (mapcar #'substring-no-properties
+                                             (cdr (append (cadr entry) nil))))
+                                   tabulated-list-entries)
+                           '(("proj.1" "1" "+1" "-1" "now b")
+                             ;; The other session's agent has not stopped.
+                             ("other.1" "…" "…" "…" "prompt q1")
+                             ("proj.1" "2" "+3" "-6" "rename the variable in f please"))))
+            ;; The most changed first.
+            (should (funcall (vigil-base-by-number 3)
+                             (nth 2 tabulated-list-entries)
+                             (nth 0 tabulated-list-entries)))
+            ;; One session's.
+            (vigil-snapshot-log-narrow "proj.1")
+            (should (= (length tabulated-list-entries) 2))
+            (goto-char (point-min))
+            (should (eql (tabulated-list-get-id) 1))
+            ;; Its prompt, in its session's buffer.
+            (cl-letf (((symbol-function 'vigil-status-goto-prompt)
+                       (lambda (session time) (setq visited (list session time)))))
+              (provide 'vigil-status)
+              (vigil-snapshot-log-visit-prompt))
+            (should (equal (car visited) "proj.1"))
+            (should (numberp (cadr visited)))
+            (setq shown (vigil-snapshot-log-show))
+            (with-current-buffer shown
+              (should (string-match-p "\\`2/2  Changed after “now b”" (buffer-string)))
+              (vigil-snapshot-previous)
+              (should (string-match-p "\\`1/2 " (buffer-string)))
+              ;; And back to the list, at the prompt shown.
+              (vigil-snapshot-log-here)
+              (should (eq (current-buffer) log))
+              (should (eql (tabulated-list-get-id) 0))))
+        (when (buffer-live-p shown) (kill-buffer shown))
+        (kill-buffer log)))))
+
+(ert-deftest vigil-snapshot-steps-narrows-and-orders-in-magit ()
+  "In Magit the same keys step, narrow and order, and are gone with the
+range."
+  (skip-unless (and (executable-find "git") vigil-snapshot-tests--magit))
+  (vigil-snapshot-tests--with-turns
+    (vigil-snapshot-tests--hook root "Stop" "s1" "p2")
+    (let* ((vigil-snapshot-use-magit t)
+           (buffer (vigil-snapshot-show root "p1"))
+           (files (lambda ()
+                    (mapcar (lambda (section) (oref section value))
+                            (vigil-magit--sections magit-root-section 'file)))))
+      (unwind-protect
+          (with-current-buffer buffer
+            (should (derived-mode-p 'magit-diff-mode))
+            (should vigil-snapshot-step-mode)
+            (should (string-match-p "\\` 1/2  Changed after" header-line-format))
+            (should (eq (key-binding (kbd "]")) #'vigil-snapshot-next))
+            (should (eq (key-binding (kbd ";")) #'vigil-magit-inspect-call))
+            (should (equal (delete-dups (funcall files)) '("a.py" "new.txt")))
+            (vigil-snapshot-order-by 'lines)
+            (should (eq (current-buffer) buffer))
+            (should vigil-snapshot-step-mode)
+            (should (cl-some (lambda (arg) (string-prefix-p "-O" arg))
+                             magit-buffer-diff-args))
+            (vigil-snapshot-narrow 'docs)
+            (should (equal (delete-dups (funcall files)) '("new.txt")))
+            (should (string-match-p "Only documentation: 1 of 2 files"
+                                    header-line-format))
+            (vigil-snapshot-narrow nil)
+            (vigil-snapshot-next)
+            (should (eq (current-buffer) buffer))
+            (should (string-match-p "\\` 2/2  Changed after “now b”" header-line-format))
+            (should (equal (delete-dups (funcall files)) '("b.el")))
+            ;; One order asked for, and no more than one.
+            (should (= 1 (cl-count-if (lambda (arg) (string-prefix-p "-O" arg))
+                                      magit-buffer-diff-args)))
+            ;; Shown another range, the keys and the order are gone.
+            (if (boundp 'magit-buffer-diff-range)
+                (setq magit-buffer-diff-range "HEAD~1..HEAD")
+              (setq magit-buffer-range "HEAD~1..HEAD"))
+            (vigil-magit--annotate-range)
+            (should-not vigil-snapshot-step-mode)
+            (should-not vigil-snapshot--shown)
+            (should-not (cl-some (lambda (arg) (string-prefix-p "-O" arg))
+                                 magit-buffer-diff-args)))
+        (kill-buffer buffer)))))
+
 (provide 'vigil-snapshot-tests)
 ;;; vigil-snapshot-tests.el ends here

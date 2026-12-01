@@ -16,6 +16,7 @@
 ;; - A file named in a diff, a commit or the status says what kind of
 ;;   change it has seen lately, how often, for how many prompts, and when a
 ;;   command last exercised it and whether it has changed since.
+;; - `vigil-magit-inspect-call', on a hunk, shows the call that wrote it.
 ;; - `vigil-magit-why', on a hunk, a file or anywhere in a commit, shows
 ;;   the prompts behind what is at point.
 ;; - With Embark and vigil-embark.el, a hunk is the call that wrote it,
@@ -45,6 +46,7 @@
 (defvar magit-root-section)
 (defvar magit-buffer-range)
 (defvar magit-buffer-diff-range)
+(defvar magit-buffer-diff-args)
 (defvar magit-revision-sections-hook)
 (defvar embark-target-finders)
 
@@ -254,20 +256,37 @@ Once it shows another range nothing more is said of this one.  For
            'vigil-magit-range (lambda (name) (cdr (assoc name notes))) 'italic))
       ;; Magit has already put its own line over the other range.
       (vigil-magit-annotate-files 'vigil-magit-range nil)
-      (setq vigil-magit--range nil))))
+      (let ((gone (plist-get vigil-magit--range :gone)))
+        (setq vigil-magit--range nil)
+        ;; The order asked for was this range's: it has drawn the other
+        ;; once, and does not again.
+        (when (boundp 'magit-buffer-diff-args)
+          (setq magit-buffer-diff-args
+                (vigil-magit--without-order magit-buffer-diff-args)))
+        (when gone (funcall gone))))))
 
-(defun vigil-magit-show-range (root range summary notes)
+(defun vigil-magit--without-order (args)
+  "ARGS, git's for a diff, less any that says which order its files are in."
+  (seq-remove (lambda (arg) (string-prefix-p "-O" arg)) args))
+
+(defun vigil-magit-show-range (root range summary notes &optional files args gone)
   "Show, in Magit, the changes of RANGE in the repository at ROOT.
 Under SUMMARY, a line saying what they are; and with, beside each file,
-what NOTES says of it: ((FILE . NOTE)...).  Gives the buffer."
+what NOTES says of it: ((FILE . NOTE)...).  Of FILES alone, where some are
+named; and with ARGS more, given to git.  GONE, a function, is called once
+the buffer shows another range.  Gives the buffer."
   (require 'magit-diff)
   (let ((default-directory root))
-    (magit-diff-range range (car (magit-diff-arguments)))
+    (magit-diff-range range
+                      (append (vigil-magit--without-order (car (magit-diff-arguments)))
+                              args)
+                      files)
     (add-hook 'magit-refresh-buffer-hook #'vigil-magit--annotate-range)
     (when-let* ((buffer (magit-get-mode-buffer 'magit-diff-mode)))
       (with-current-buffer buffer
         (setq vigil-magit--range
-              (list :range range :summary (concat " " summary) :notes notes))
+              (list :range range :summary (concat " " summary) :notes notes
+                    :gone gone))
         (vigil-magit--annotate-range))
       buffer)))
 
@@ -362,6 +381,25 @@ no edit of a session with a name wrote it.  For `embark-target-finders'."
                 (start (vigil-magit--slot hunk 'start)))
       `(vigil-call ,(concat session "/" call) ,start
                    . ,(save-excursion (goto-char start) (line-end-position))))))
+
+;; A call is shown by vigil.el and found by vigil-embark.el, which are
+;; loaded when one is first asked for.
+(declare-function vigil-agent-buffer "vigil")
+(declare-function vigil-embark-inspect "vigil-embark")
+
+(defun vigil-magit-inspect-call ()
+  "Show the call that wrote the hunk at point: the edit, as it was made.
+The one that wrote most of the lines the hunk adds."
+  (interactive)
+  (let* ((target (or (vigil-magit-target-call)
+                     (user-error "No call of a session with a name is known to have written this")))
+         (name (cadr target)))
+    (unless (and (require 'vigil nil t) (require 'vigil-embark nil t))
+      (user-error "A call is shown by vigil.el, which could not be loaded"))
+    ;; Its agent's buffer, or where its agent is not in this Emacs, one
+    ;; that keeps its calls.
+    (vigil-agent-buffer (car (split-string name "/")))
+    (vigil-embark-inspect name)))
 
 ;;;; Given to Magit
 

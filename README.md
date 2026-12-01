@@ -261,7 +261,7 @@ What is at point:
 | `RET` | Opens it: a call in vigil's frame, a commit, a file's diff, a line of a diff in its file; on a prompt, goes to what is beside the list. |
 | `o` | Visits the file at point, or goes to the line of the conversation where the call at point shows. |
 | `w` | Copies the prompt, the reply or the command at point, whole and as it was written. |
-| `d` | Shows what changed after the prompt at point, or the commit at point. |
+| `d` | Shows what changed after the prompt at point, or the commit at point. A prompt's changes are in Magit's diff, [one prompt of the session's](#from-prompt-to-prompt): `]` and `[` there go to the next and the one before. |
 | `i` | Goes into the subagent at point: this buffer, of that one agent. On its line in Subagents, on the call that launched it, or on a call it made. |
 | `^` | From a subagent, goes back up to its session, at its line in Subagents. |
 | `n`, `p` | The next and the previous line; `M-n` and `M-p`, the next and previous prompt or file. |
@@ -286,6 +286,7 @@ without it:
 |---|---|
 | `U` | [Its agents at work together](#a-sessions-agents-together-m-x-vigil-team) |
 | `r` | [What the session built](#what-a-session-built-m-x-vigil-review) |
+| `B` | [Its prompts and what changed after each, as a log](#the-prompts-as-a-log-m-x-vigil-snapshot-log) |
 | `X` | [Its context, entry by entry](#m-x-vigil-context) |
 | `t` | [A turn, call by call](#a-turn-call-by-call) |
 | `G` | [Its turns as a graph](#m-x-vigil-graph) |
@@ -1458,6 +1459,8 @@ With `vigil-magit-mode` on, Magit's buffers say more, from the same two sources:
 - Each file named in a diff, a commit or the status has its change in a few words
   beside it: `churning · 7 changes · 3 prompts · ran 2h ago ok, changed since`.
 - `M-x vigil-magit-why` on a hunk, a file or a commit shows the prompts behind it.
+- `M-x vigil-magit-inspect-call` on a hunk shows the call that wrote it: `;` in a
+  [prompt's diff](#from-prompt-to-prompt).
 - With Embark and `vigil-embark`, a hunk is the call that wrote it, where that call's
   session is live, so every action on a call applies to the hunk.
 
@@ -1564,15 +1567,65 @@ them.
 
 In Emacs (`vigil-snapshot.el`):
 
-- `d` on a prompt, wherever one is listed (`vigil-codebase`'s file view, `*vigil why*`,
-  the prompts behind a commit in Magit), shows what changed after it.
+- `d` on a prompt, wherever one is listed (a session's buffer, `vigil-review`,
+  `vigil-codebase`'s file view, `*vigil why*`, the prompts behind a commit in Magit),
+  shows what changed after it.
 - `M-x vigil-snapshot-latest` shows what changed after the last prompt given in this
   repository, and `M-x vigil-snapshot-changes-after` lets you choose the prompt.
+- `M-x vigil-snapshot-log` lists the repository's prompts with what changed after each.
 
 The diff runs from the snapshot kept when the prompt was given to the last one kept when
 its agent stopped. An agent that was interrupted never says it stopped: the diff then
-runs to its next prompt, or to now, and says which. It is Magit's diff where Magit is
-loaded, and git's in a plain buffer otherwise.
+runs to its next prompt, or to now, and says which. A message sent while the agent
+worked, and what a subagent hands back, are kept under the prompt's own id and do not
+end it. It is Magit's diff where Magit is loaded, and git's in a plain buffer otherwise.
+
+#### From prompt to prompt
+
+The diff is one prompt of several: those given to the same session, or those of the list
+it was opened from. The header line says which, `3/12`, and what is shown. These keys
+work in the buffer, Magit's or the plain one, and none of them is Magit's:
+
+| Key | Does |
+|---|---|
+| `]`, `[` | The next prompt's changes, and those of the one before, in the same buffer. A prompt after which nothing changed is passed over, and said to be. |
+| `/` | Narrows the files: to code, tests or documentation, by their names (`vigil-purpose-test-files`, `vigil-purpose-doc-files`); to what this prompt's edits and commands are known to have written; or to the rest. |
+| `=` | Orders the files: by name, as git does; code, then tests, then documentation; or the most changed first. `vigil-snapshot-order` is the order a diff begins in. |
+| `.` | Goes to the prompt, in its session's buffer (`M-x vigil`). |
+| `,` | Lists the session's prompts as a log, at this one. |
+| `;` | In Magit, on a hunk: the call that wrote it (`vigil-magit-inspect-call`). |
+
+What is narrowed and how it is ordered stay as you step: narrowed to tests, `]` goes to
+the next prompt that changed a test. Magit's own keys are as they were, so `RET` visits
+the file and `g` reads again. Once the buffer shows another diff, the keys are gone.
+
+- From a session's buffer and from `vigil-review`, a prompt's changes run to its next
+  prompt, not to its agent's stop: what you changed between the two is in it.
+- The order is given to git as a file, `vigil-order` in the repository's `.git`, written
+  over each time.
+
+#### The prompts as a log: `M-x vigil-snapshot-log`
+
+`M-x vigil-snapshot-log` in a repository, `B` in a session's buffer, or `,` in a
+prompt's diff: the prompts a snapshot was kept for, the newest first, as `magit-log`
+lists commits.
+
+```
+ When        Session          Files     In    Out Prompt
+ 11-29 23:48 vigil.1              4   +309   -163 the list of agents wraps around: make it cleaner
+ 11-29 22:50 vigil.1              6   +405    -47 can one see the work across all sessions?
+ 11-29 19:19 vigil.1              ·      ·      · commit
+```
+
+- `RET` (or `d`) shows what changed after the prompt at point, and `]` and `[` there
+  step among the prompts listed. `SPC` shows it and stays in the list.
+- `/` lists one session's prompts, or every session's. `.` goes to the prompt in its
+  session's buffer.
+- A column's heading sorts by it (`S`): the prompts that changed the most files or the
+  most lines first.
+- `·` is a prompt after which nothing changed. `…` is one whose agent has not stopped:
+  listing takes no snapshot, so what it has changed so far is not counted.
+- The newest 200 are listed (`vigil-snapshot-log-most`).
 
 A snapshot is of the repository, not of an agent, so the diff is everything that changed
 in that time. Beside each file vigil says what the archive knows: edits of this prompt,

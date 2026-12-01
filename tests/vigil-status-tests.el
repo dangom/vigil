@@ -330,6 +330,59 @@ prompt's."
         (should (equal (funcall files (cadr (plist-get built :prompts))) '("second.txt")))
         (should (= (length (plist-get built :changes)) 2))))))
 
+(ert-deftest vigil-status-steps-among-its-prompts-changes ()
+  "What changed after a prompt is shown as one of the session's prompts: the
+others are a key away, and so is the prompt, back in the session's buffer."
+  (skip-unless (executable-find "git"))
+  (vigil-status-tests--with-session
+    (vigil-status-tests--in-buffer
+      (let* ((vigil-snapshot-use-magit nil)
+             (commit (lambda (back)
+                       (string-trim (vigil-git root "rev-parse"
+                                               (format "HEAD~%d" back)))))
+             (starts (mapcar (lambda (turn) (plist-get turn :start)) vigil-status--turns))
+             shown)
+        ;; As the snapshots would say: a.py and c.txt after the first
+        ;; prompt, a.py after the second.
+        (setq vigil-status--built
+              (list :prompts
+                    (list (list (nth 0 starts) "p1" nil (funcall commit 2) (funcall commit 1))
+                          (list (nth 1 starts) "p2" nil (funcall commit 1) (funcall commit 0)))))
+        (let ((steps (vigil-status--steps)))
+          (should (equal (mapcar (lambda (step) (plist-get step :turn)) steps) '(1 2)))
+          (should (equal (plist-get (car steps) :text) "Make the tests pass\nall of them"))
+          (should (equal (plist-get (car steps) :to-time) (nth 1 starts))))
+        (vigil-status-show-prompts)
+        (goto-char (text-property-any (point-min) (point-max) 'vigil-status-turn 1))
+        (unwind-protect
+            (progn
+              (setq shown (save-window-excursion (vigil-status-diff)))
+              (with-current-buffer shown
+                (should (string-match-p
+                         "\\`1/2  Changed after prompt 1 of proj\\.1, until the next"
+                         (buffer-string)))
+                (should (string-match-p "^\\+notes$" (buffer-string)))
+                (vigil-snapshot-next)
+                (should (string-match-p
+                         "\\`2/2  Changed after prompt 2 of proj\\.1, until the next"
+                         (buffer-string)))
+                (should (string-match-p "^\\+    z = 1$" (buffer-string)))
+                ;; Back to the prompt.
+                (save-window-excursion
+                  (vigil-snapshot-visit-prompt)
+                  (should (eq (current-buffer) buffer))
+                  (should (eq vigil-status--view 'prompts))
+                  (should (eql (get-text-property (point) 'vigil-status-turn) 2)))))
+          (when (buffer-live-p shown) (kill-buffer shown)))
+        ;; And from anywhere, by when it was given.
+        (save-window-excursion
+          (vigil-status-goto-prompt "proj.1" (+ (nth 0 starts) 1))
+          (should (eq (current-buffer) buffer))
+          (should (eql (get-text-property (point) 'vigil-status-turn) 1)))
+        (should-error (vigil-status-goto-prompt "proj.1" 5) :type 'user-error)
+        (should-error (vigil-status-goto-prompt "no-such" 5) :type 'user-error)
+        (should (eq (lookup-key vigil-status-mode-map (kbd "B")) #'vigil-status-log))))))
+
 (ert-deftest vigil-status-follows-a-subagent ()
   "A subagent's thread: what it was asked, did, wrote and reported.  What it
 hands back comes as a prompt and begins no turn; and a file it edits while

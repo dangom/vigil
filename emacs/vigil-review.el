@@ -900,7 +900,8 @@ From the session's end, begin again at its first."
 
 (defun vigil-review-diff ()
   "Show a diff: of the file at point, of what changed after the prompt at
-point, or else of everything shown."
+point, or else of everything shown.  A prompt's is one of the session's
+prompts, to step among: see `vigil-snapshot-step-mode'."
   (interactive)
   (let ((file (get-text-property (point) 'vigil-review-file))
         (prompt (get-text-property (point) 'vigil-review-prompt))
@@ -909,11 +910,21 @@ point, or else of everything shown."
     (cond
      (file (vigil-review--show-diff vigil-review--root a b file))
      (prompt
-      (vigil-review--show-diff
-       vigil-review--root
-       (plist-get (nth prompt (plist-get vigil-review--span :prompts)) :commit)
-       (plist-get (vigil-review--prompt-end prompt) :commit)
-       nil (format "Changed after prompt %d of %s" (1+ prompt) (vigil-review--title))))
+      ;; One of the session's prompts, to step among.
+      (let ((index -1) (title (vigil-review--title)) steps)
+        (dolist (snapshot (plist-get vigil-review--span :prompts))
+          (let ((end (vigil-review--prompt-end (cl-incf index))))
+            (push (list :prompt (plist-get snapshot :prompt)
+                        :time (plist-get snapshot :time)
+                        :host (plist-get snapshot :host)
+                        :a (plist-get snapshot :commit)
+                        :b (plist-get end :commit)
+                        :to-time (plist-get end :time)
+                        :summary (format "Changed after prompt %d of %s"
+                                         (1+ index) title))
+                  steps)))
+        (vigil-snapshot-show-steps vigil-review--root (nreverse steps) prompt
+                                   nil vigil-snapshot-order)))
      (t (vigil-review--show-diff vigil-review--root a b nil
                                  (format "Changed in %s" (vigil-review--title)))))))
 

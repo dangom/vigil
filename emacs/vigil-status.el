@@ -445,24 +445,79 @@ In the context, a sector and what is of it, or the file a line names."
     (kill-new text)
     (message "Copied %d characters" (length text))))
 
+(defun vigil-status--steps ()
+  "This session's prompts a snapshot was kept of, oldest first: steps.
+As vigil-snapshot.el steps among them: each with the two commits its
+changes are between, this prompt's snapshot and the next prompt's, since a
+message sent while the agent worked has its own share of the turn."
+  (let ((session vigil-status--session)
+        (of vigil-status--of)
+        found)
+    (dolist (turn vigil-status--turns)
+      (when-let* ((entry (vigil-status--built-after turn))
+                  (index (plist-get turn :index)))
+        (push (list :turn index
+                    :prompt (nth 1 entry)
+                    :text (vigil-survey-step-text (plist-get turn :prompt))
+                    :time (car entry)
+                    :host session
+                    :a (nth 3 entry) :b (nth 4 entry)
+                    :summary (format "Changed after prompt %d of %s, until the next"
+                                     index session)
+                    :visit (lambda ()
+                             (vigil session of)
+                             (vigil-status--show 'prompts index)))
+              found)))
+    ;; What a prompt's changes ran to is when the next was given.
+    (let ((steps (nreverse found)) with)
+      (while steps
+        (push (append (list :to-time (or (plist-get (cadr steps) :time) (float-time)))
+                      (car steps))
+              with)
+        (setq steps (cdr steps)))
+      (nreverse with))))
+
 (defun vigil-status-diff ()
-  "Show what changed after the prompt at point, or the commit at point."
+  "Show what changed after the prompt at point, or the commit at point.
+A prompt's changes are shown as one of the session's prompts, to step
+among: see `vigil-snapshot-step-mode'."
   (interactive)
   (let ((commit (get-text-property (point) 'vigil-status-commit))
         (turn (get-text-property (point) 'vigil-status-turn)))
     (cond
      (commit (vigil-codebase--show-commit vigil-status--root commit))
      (turn
-      (let ((entry (or (vigil-status--built-after
-                        (cl-find turn vigil-status--turns
-                                 :key (lambda (turn) (plist-get turn :index))))
-                       (user-error "No snapshot was kept of this prompt"))))
-        ;; Between this prompt's snapshot and the next prompt's: a message
-        ;; sent while the agent worked has its own share of the turn.
-        (vigil-review--show-diff vigil-status--root (nth 3 entry) (nth 4 entry) nil
-                                 (format "Changed after prompt %d of %s, until the next"
-                                         turn vigil-status--session))))
+      (let* ((steps (vigil-status--steps))
+             (index (or (cl-position turn steps
+                                     :key (lambda (step) (plist-get step :turn)))
+                        (user-error "No snapshot was kept of this prompt"))))
+        (vigil-snapshot-show-steps vigil-status--root steps index
+                                   nil vigil-snapshot-order)))
      (t (user-error "Neither a prompt nor a commit here")))))
+
+(defun vigil-status-log ()
+  "List this session's prompts and what changed after each, as a log.
+At the prompt at point, where one is there."
+  (interactive)
+  (let* ((turn (get-text-property (point) 'vigil-status-turn))
+         (entry (and turn (vigil-status--built-after
+                           (cl-find turn vigil-status--turns
+                                    :key (lambda (turn) (plist-get turn :index)))))))
+    (vigil-snapshot-log (or vigil-status--root
+                            (user-error "This session is in no repository"))
+                        vigil-status--session (nth 1 entry))))
+
+;;;###autoload
+(defun vigil-status-goto-prompt (session time)
+  "Show SESSION at the prompt it was given at TIME: among its prompts."
+  (unless (member session (vigil-survey-sessions))
+    (user-error "The session %s has reported nothing" session))
+  (vigil session)
+  (let ((turn (or (cl-find-if (lambda (turn)
+                                (< (abs (- (plist-get turn :start) time)) 5))
+                              vigil-status--turns)
+                  (user-error "%s has no prompt given then" session))))
+    (vigil-status--show 'prompts (plist-get turn :index))))
 
 (defun vigil-status-next-heading (&optional backward)
   "Go to the next prompt's line; the one before, with BACKWARD."
@@ -781,6 +836,7 @@ nothing of the question."
    ["Elsewhere"
     ("U" "Its agents at work together" vigil-status-team)
     ("r" "Review what it built" vigil-status-review)
+    ("B" "What changed after each prompt, as a log" vigil-status-log)
     ("X" "Context, entry by entry" vigil-status-context)
     ("t" "A turn, call by call" vigil-status-turn)
     ("G" "Graph of its turns" vigil-status-graph)
@@ -838,6 +894,7 @@ nothing of the question."
 
 ;; The rest of vigil.
 (define-key vigil-status-mode-map (kbd "r") #'vigil-status-review)
+(define-key vigil-status-mode-map (kbd "B") #'vigil-status-log)
 (define-key vigil-status-mode-map (kbd "X") #'vigil-status-context)
 (define-key vigil-status-mode-map (kbd "t") #'vigil-status-turn)
 (define-key vigil-status-mode-map (kbd "G") #'vigil-status-graph)

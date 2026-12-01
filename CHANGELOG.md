@@ -14,6 +14,19 @@ The version is in three places, kept the same: here, `VIGIL_VERSION` in `bin/vig
 
 ### Added
 
+- What changed after a prompt is one prompt of several, in Magit's diff or the plain
+  one. `]` and `[` go to the next prompt of the session and the one before, passing
+  over those after which nothing changed; `/` narrows the files to code, tests or
+  documentation, to what the prompt is known to have written, or to the rest; `=` orders
+  them by name, by kind, or the most changed first; `.` goes to the prompt in its
+  session's buffer; `,` lists the prompts; `;` on a hunk in Magit shows the call that
+  wrote it. `d` on a prompt opens it this way everywhere: in a session's buffer, in
+  `vigil-review`, and wherever a prompt is listed. `vigil-snapshot-step-mode`,
+  `vigil-snapshot-order`, `vigil-magit-inspect-call`.
+- `M-x vigil-snapshot-log`, `B` in a session's buffer: the prompts given in a
+  repository, the newest first, each with how many files and lines changed after it, as
+  a log of commits is. `RET` shows a prompt's changes, `/` lists one session's, and a
+  column's heading sorts by it. `vigil-snapshot-log-most`.
 - `M-x vigil-team`, `U` in a session's buffer and `t` in the list of every agent: a
   session's agents at work together. Under each prompt that launched subagents, the
   session's own agent and each subagent on a line: how it stands, for how long, how many
@@ -78,9 +91,18 @@ The version is in three places, kept the same: here, `VIGIL_VERSION` in `bin/vig
   conversation is resumed, as an earlier agent's does at a start: its start, later than
   everything put back, had `M-x vigil` begin the conversation there. Reports put back are
   read in the order they happened, with the ones read before them, not after.
+- What changed after a prompt is no longer cut short where a message was sent while its
+  agent worked, or a subagent handed back: each has a snapshot under the prompt's own
+  id, which was taken for the next prompt. Such a prompt is listed once by
+  `M-x vigil-snapshot-changes-after`, where it was listed once for each.
 
 ### Changed
 
+- `d` on a prompt in a session's buffer says beside each file what the archive knows to
+  have changed it, as it does wherever a prompt is listed; and where nothing changed
+  after the prompt it says so, and opens no empty diff.
+- The plain buffer a prompt's changes are shown in without Magit is selected, as
+  Magit's is.
 - `M-x vigil-agents` is laid out to all of its window's width and no line wraps. How a
   session stands is its mark alone, which the header names; the prompt it is on and how
   many subagents it has are no longer columns; its repository is one only where its name
